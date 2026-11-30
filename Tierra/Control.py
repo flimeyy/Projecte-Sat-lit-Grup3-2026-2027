@@ -33,6 +33,9 @@ def leer_linea():
                 cola_temp.put(trozos)
             elif trozos[0] == "4":
                 cola_radar.put(trozos)
+            elif trozos[0] == '6':
+                v.set(value=trozos[1])
+                
 
 def recepcion():
     temperaturas = []
@@ -65,7 +68,7 @@ def recepcion():
             eje_x.append(i)
             temperatura=float(trozos[2])
             humedad = float(trozos[1])
-            if media_tierra == 1:
+            if media_tierra == 1 or len(trozos) < 4:
                 limite=limite_slider.get()
                 ultimas_temps.append(temperatura)
                 if len(ultimas_temps) > 10:
@@ -80,7 +83,7 @@ def recepcion():
                     mySerial.write(mensaje.encode('utf-8'))
 
             else:
-                media = trozos[3]
+                media = float(trozos[3])
                 #print(media)
             temperaturas.append(temperatura)
             humedades.append(humedad)
@@ -261,6 +264,10 @@ def plot_angulos():
             ax.axis('off')
             canvas.draw()
 
+def distancia_minima ():
+    mensaje = "6:"
+    mySerial.write((mensaje).encode('utf-8'))
+
 
 
 #Definiciones interfaz gráfica
@@ -284,6 +291,7 @@ controles_frame.rowconfigure(index=2, weight=1)
 controles_frame.rowconfigure(index=3, weight=1)
 controles_frame.rowconfigure(index=4, weight=1)
 controles_frame.rowconfigure(index=5, weight=1)
+controles_frame.rowconfigure(index=6, weight=1)
 controles_frame.columnconfigure(index=0, weight=1)
 
 
@@ -325,10 +333,26 @@ boton_mediasat.grid(row=0,column=0,padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
 boton_mediatierra = tk.Button(media_frame, text="Cálcular desde\ntierra", font=("Comic Sans MS", 10), bg="dark sea green", command=mediatierra)
 boton_mediatierra.grid(row=0,column=1,padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
 
+#Distancia minima
+distancia_min = tk.LabelFrame(controles_frame, text='Cálculo de la media de temperatura')
+distancia_min.grid(row=6, column=0, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
+
+distancia_min.columnconfigure(index=0, weight=1)
+distancia_min.rowconfigure(index=0, weight=1)
+distancia_min.rowconfigure(index=1, weight=1)
+
+boton_media_min = tk.Button(distancia_min, text="Enviar temperatura mas baja", font=("Comic Sans MS", 10), bg="LightSkyBlue2", command=distancia_minima)
+boton_media_min.grid(row=1,column=0,padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
+
+v = tk.StringVar(value=" ")
+Label_distancia = tk.Label(distancia_min, textvariable=v)
+Label_distancia.grid(row=0,column=0,padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
+
+
 #Cuadro del limite
 limite_frame = tk.LabelFrame(window, text='Temperatura limite (en ºC)')
 limite_frame.grid(row=1, column=1, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
-
+    
 limite_frame.rowconfigure(index=0, weight=1)
 limite_frame.columnconfigure(index=0, weight=1)
 

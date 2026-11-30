@@ -17,7 +17,6 @@ long inicio_temp;
 long heartbeat;
 
 int temperatura = 0;
-
 int mediasat= 0;//Se activa cuando queramos calcular la media en el satélite
 float temperaturas[10]={0}; //Aqui almacenaremos las 10 ultimas temperaturas
 
@@ -29,6 +28,8 @@ int cont_temp=0; //Contador de temperaturas
 int cont_medias=0; //Contador de medias superiores al limite
 
 int limite;
+
+float distancia_min = 10000;
 
 #include <Servo.h>
 #include <string.h>
@@ -113,6 +114,10 @@ void loop() {
         int fin2 = comando.indexOf(':',2);
         int mensaje = comando.substring(fin+1,fin2).toInt();
         interval = mensaje*1000;
+      }
+      else if (codigo == 6){
+        mySerial.print("6:");
+        mySerial.println(distancia_min);
       }
   }
 
@@ -201,7 +206,7 @@ void loop() {
     digitalWrite(trigPin2,LOW);
     time2 = pulseIn(echoPin2,HIGH);
 
-    if (millis()-time >= 5000){
+    if (millis()-time >= 1000){
       distance1 = time1/59; // "https://naylampmechatronics.com/blog/10_tutorial-de-arduino-y-sensor-ultrasonico-hc-sr04.html" hace una demostración matemática de como dividir los milisegundos del sensor por 59 nos permite obtener la distancia en cm.
       distance2 = time2/59;
       mySerial.print("4:");
@@ -213,6 +218,10 @@ void loop() {
       time = millis();
       // OJO: Este código supone que el clima es perfecto (25ºC). Para la versión 4, planeamos tener en cuenta el clima que hará para calcular la velocidad del sonido en ese ambiente.
       ///////////////////////////////////////////////////////////
+      if(distance1 < distancia_min)
+        distancia_min = distance1;
+      if(distance2 < distancia_min)
+        distancia_min = distance2;
     }
   if (millis() - servo_dellay >= 1000){
     if (rotar && grado < 180){ // Generamos un bucle donde el servomotor girará (casi) constantemente sin interrupciones (es decir, cada ejecución del código, el servomotor aumentará 1º su rotación)
