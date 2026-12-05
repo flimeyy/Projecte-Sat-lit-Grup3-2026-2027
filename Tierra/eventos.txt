@@ -1,0 +1,26 @@
+01/12/2026   20:55   Comando       Iniciar medicion de temperatura y humedad
+01/12/2026   20:56   Comando       Pausar medicion de temperatura y humedad
+01/12/2026   20:56   Comando       Reanudar medicion de temperatura y humedad
+01/12/2026   20:56   Alerta        Se ha superado el límite de temperatura introducido
+01/12/2026   20:56   Comando       Calcular la media de temperatura en el satéite
+01/12/2026   20:56   Comando       Calcular la media de temperatura en tierra
+01/12/2026   20:56   Comando       Iniciar la gráfica del radar
+01/12/2026   20:56   Comando       Modificado el del sensor de ultrasonidos a 75º
+01/12/2026   20:57   Comando       Reiniciada la rotacion del sensor de utrasonidos
+01/12/2026   20:57   Comando       Modificado el periodo de transmision de datos de temperatura y humedad a 5 segundos
+01/12/2026   20:57   Observacion   hola
+01/12/2026   20:57   Alerta        El sensor del satélite no funciona
+01/12/2026   20:57   Alerta        No se recibe información del satélite
+01/12/2026   21:01   Comando       Modificado el periodo de transmision de datos de temperatura y humedad a 1 segundos
+01/12/2026   21:01   Comando       Modificado el ángulo del sensor de ultrasonidos a 75º
+01/12/2026   21:01   Observacion   hola
+01/12/2026   21:04   Comando       Iniciar medicion de temperatura y humedad
+01/12/2026   21:04   Alerta        No se recibe información del satélite
+01/12/2026   21:07   Comando       Iniciar medicion de temperatura y humedad
+01/12/2026   21:29   Alerta        Se ha superado el límite de temperatura introducido
+02/12/2026   14:53   Comando       Iniciar la gráfica del radar
+04/12/2026   12:13   Comando       Iniciar medicion de temperatura y humedad
+04/12/2026   12:13   Comando       Iniciar medicion de temperatura y humedad
+04/12/2026   12:14   Comando       Iniciar la gráfica del radar
+04/12/2026   12:22   Comando       Iniciar medicion de temperatura y humedad
+04/12/2026   12:27   Observacion   lgjcvu y ytgf kf

@@ -34,8 +34,8 @@ bool Comprobar(char msj[]) { //la función que se asegurará que los checksums q
 void setup() {
    pinMode(led1, OUTPUT);
    pinMode(led_error, OUTPUT);
-   Serial.begin(19200);
-   mySerial.begin(19200);
+   Serial.begin(9600);
+   mySerial.begin(9600);
 }
 void loop() {
    int i = millis();
@@ -44,24 +44,26 @@ void loop() {
    if (mySerial.available()) {
       digitalWrite(led1, HIGH);
       String data = mySerial.readString();
+      //Serial.println(data);
       data.trim();
       char cdata[44]; //hacemos una variable que lo único que hará será permitirnos trabajar con data como un char[] y asi poder usar 'Comprobar'
       data.toCharArray(cdata,44);
 
-      if (Comprobar(cdata)){
-         data.remove(data.length()-3); //como ya hemos verificado que el checksum es el correcto, eliminamos dicho checksum para trabajar con el mensaje en sí ***
+      //if (Comprobar(cdata)){
+         //Serial.println("funciona");
+         //Serial.println(data);
          int codigo = data.substring(0).toInt();
          if (codigo == 3){
             digitalWrite(led_error, HIGH);
             Serial.print(data);
          } else if (codigo != 0) {
-            Serial.print(data); // No usamos la función .println() debido a que la información recibida de la otra placa Arduino ya viene con un \n (Se envia con un .println())
+            Serial.println(data); // No usamos la función .println() debido a que la información recibida de la otra placa Arduino ya viene con un \n (Se envia con un .println())
             digitalWrite(led_error,LOW);
          }
          digitalWrite(led1, LOW);
-         nextTimeout = millis() + 5000;
          flag = 0;
-      }
+      //}
+      nextTimeout = millis() + 5000;
       temp = millis();
       if (nextTimeout <= temp && flag == 0 && nextTimeout/temp>0){ // Hemos añadido la división para evitar que haya un error por culpa de la conversión del millis()
          digitalWrite(led_error,HIGH);
@@ -76,6 +78,7 @@ void loop() {
       if (mensaje == "3")
          digitalWrite(led_error, HIGH);
       else {
+         Serial.println("F");
          mySerial.println(mensaje);
          digitalWrite(led_error, LOW);
       }

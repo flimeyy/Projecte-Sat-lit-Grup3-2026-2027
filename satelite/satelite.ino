@@ -140,7 +140,7 @@ void simulate_orbit(unsigned long millis, double inclination, int ecef) {
   mySerial.print(":");
   mySerial.print(y);
   mySerial.print(":");
-  mySerial.print(z);
+  mySerial.println(z);
 }
 
 void loop() {

@@ -13,7 +13,7 @@ import re
 from PIL import Image  # Asegúrate de tener Pillow instalado (pip install pillow)
 
 device = "/dev/ttyACM0"
-mySerial = serial.Serial(device, 19200)
+mySerial = serial.Serial(device, 9600)
 global media_tierra
 media_tierra = 1
 trozos=[]
@@ -29,7 +29,7 @@ observacion_bool = False
 
 R_EARTH = 6371000.0  # Radio de la Tierra en metros para normalizar a r = 1.0 en la esfera 3D
 regex_posicion = re.compile(
-    r"Position:\s*\(X:\s*([\d\.-]+)\s*m,\s*Y:\s*([\d\.-]+)\s*m,\s*Z:\s*([\d\.-]+)\s*m\)"
+    r"7:([\d\.-]+):([\d\.-]+):([\d\.-]+)"
 )
 
 cola_temp = queue.Queue()    # mensajes tipo 1 y 3
@@ -40,7 +40,7 @@ x_orbita = []
 y_orbita = []
 z_orbita = []
 
-eventos = open("eventos.txt", "r+")
+eventos = open("eventos.txt", "a+")
 
 def lectura():
     threadRecepcion = threading.Thread (target = leer_linea)
@@ -65,6 +65,7 @@ def leer_linea():
         
             global trozos
             trozos = linea.split(":")
+            trozos[-1] = trozos[-1].split("*")[0]
             if trozos[0] in ("1", "3"):
                 cola_temp.put(trozos)
             elif trozos[0] == "4":
@@ -265,7 +266,7 @@ def plot_angulos():
         trozos = cola_radar.get()
 
         if trozos[0] == "4":
-            ang = int(trozos[3]) * np.pi / 180
+            ang = float(trozos[3]) * np.pi / 180
             angle1.append(ang)
             value1.append(float(trozos[1]))
             value2.append(float(trozos[2]))
@@ -439,14 +440,16 @@ window.rowconfigure(0, weight=10)
 window.rowconfigure(1, weight=1)
 
 window.columnconfigure(0, weight=1)
-window.columnconfigure(1, weight=4)
-window.columnconfigure(3, weight=4)
+window.columnconfigure(1, weight=1)
+window.columnconfigure(2, weight=1)
+window.columnconfigure(3, weight=1)
 window.columnconfigure(4, weight=1)
+window.columnconfigure(5, weight=1)
 
 ########################################
 # Cuadro de la posición del satélite con Esfera 3D
 posicion_satelite_frame = tk.LabelFrame(window, text="Posición del satélite")
-posicion_satelite_frame.grid(row=0, column=4, rowspan=2, padx=5, pady=5, sticky=tk.N + tk.S + tk.E + tk.W)
+posicion_satelite_frame.grid(row=0, column=5, padx=5, pady=5, sticky=tk.N + tk.S + tk.E + tk.W)
 
 posicion_satelite_frame.rowconfigure(0, weight=1)
 posicion_satelite_frame.columnconfigure(0, weight=1)
@@ -587,10 +590,11 @@ radio_frame.grid(row=0, column=2, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
 
 #Cuadro de mensaje
 Observaciones_frame = tk.LabelFrame(window, text="Observaciones")
-Observaciones_frame.grid(row=0, column=3, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
 Observaciones_frame.rowconfigure(index=0, weight=1)
 Observaciones_frame.rowconfigure(index=1, weight=1)
 Observaciones_frame.columnconfigure(index=0, weight=1)
+Observaciones_frame.grid(row=0, column=3, columnspan=2, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
+
 
 Observacion = tk.Entry(Observaciones_frame)
 Observacion.grid(row=0, column=0, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
@@ -600,7 +604,7 @@ Observacion_boton.grid(row=1, column=0, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk
 
 #Busqueda de eventos
 eventos_frame = tk.LabelFrame(window, text="Busqueda de eventos")
-eventos_frame.grid(row=1, column=4, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
+eventos_frame.grid(row=1, column=4, columnspan=2, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
 eventos_frame.rowconfigure(0, weight=1)
 eventos_frame.rowconfigure(1, weight=1)
 eventos_frame.columnconfigure(0, weight=1)
@@ -630,7 +634,7 @@ boton_buscar = tk.Button(eventos_frame, text="Filtrar", font=("Comic Sans MS", 2
 boton_buscar.grid(row=0,column=5,padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
 
 
-consola = tk.Text(eventos_frame, font=("Comic Sans MS", 10), state="disabled", wrap="none")
+consola = tk.Text(eventos_frame, font=("Comic Sans MS", 13), state="disabled", wrap="none")
 consola.grid(row=1, column=0, columnspan=5, padx=5, pady=5, sticky=tk.N+tk.S+tk.E+tk.W)
 
 scroll_y = tk.Scrollbar(eventos_frame, orient="vertical", command=consola.yview)
@@ -646,10 +650,16 @@ canvas = FigureCanvasTkAgg(fig, master=radio_frame)
 canvas_widget = canvas.get_tk_widget()
 canvas_widget.pack(fill=tk.BOTH, expand=True)
 
+
+### OJO: LOS THREADINGS SE QUEDAN ABIERTOS UNA VEZ CIERRAS EL PROGRAMA. Esta es la solución:
+def on_destroy(event):
+    if event.widget != window:
+        return
+    os.abort()
+
+window.bind("<Destroy>", on_destroy)
+
 window.after_idle(lectura)
 window.mainloop()
-os.abort()
 
 eventos.close()
-
-quit()
