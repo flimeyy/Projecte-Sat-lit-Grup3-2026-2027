@@ -66,5 +66,29 @@ Por último, en esta versión del proyecto también hemos añadido una función 
 [<img width="915" height="515" alt="image" src="https://github.com/user-attachments/assets/c6c2b8e7-7d95-4c13-8fca-78c5ca840153" />](https://drive.google.com/file/d/1risGANly8rFAdRtCfwT3UFhoMLZaDDVb/view?usp=sharing)
 
 ---
+
+### Versión 3:
+Para la 3ª versión del proyecto hemos añadido 4 funcionalidades principales: comunicación inalámbrica, detección de errores en la comunicación, una gráfica 3D de la órbita simulada por el satélite y la capacidad de almacenar y buscar diferentes eventos.
+
+#### 1. Comunicación inalámbrica:
+Utilizamos el transmisor/receptor LoRa para la comunicación entre el Arduino satélite y el Arduino tierra sustituyendo la comunicación por cable. Con este cambio, aunque le añadimos latencia a la comunicación entre los Arduinos, podemos alejarlos más. Esto nos permite alejar los Arduinos varios km sin que se corte la comunicación. <br/>
+A causa del uso de la comunicación inalámbrica, aparece un problema nuevo de posible pérdida de paquetes. Para solventar este problema, hemos tenido que implementar la siguiente medida.
+
+#### 2. Detección de errores en la comunicación:
+Para solventar la pérdida de paquetes por la comunicación inalámbrica, hemos introducido una checksum. Ahora, cuando se envía un mensaje entre los Arduinos, al final del mensaje hay un asterisco seguido de dos caracteres los cuales dependen de todos los caracteres del mensaje. De esta manera, cuando el otro Arduino recibe el mensaje hace la misma operación y si los caracteres de la checksum no cuadran ignora el mensaje evitando así información corrupta.
+
+#### 3. Gráfica 3D de la órbita:
+El Arduino satélite cada segundo hace una simulación de una órbita alrededor de la tierra y extrae las coordenadas (x,y,z) para enviárselas al código de python el cual las utiliza para graficar la órbita, marcando tanto el punto actual del satélite como la trayectoria recorrida hasta el momento. <br/>
+Actualmente, esta funcionalidad no está acabada y será en la versión siguiente en la que la acabemos.
+
+#### 4. Almacenaje y búsqueda de eventos:
+Finalmente, también hemos modificado el código existente para que cada vez que el usuario de algún comando al satélite o se produzca alguna alerta, estos se almacenen en un archivo de texto. Además, el usuario también puede añadir observaciones a través de la interfaz gráfica.<br/>
+Hay 3 posibles eventos que se almacenan: comandos dados por el usuario (como iniciar o detener el envío de datos de temperatura y humedad), alertas producidas (como la pérdida de comunicación con el satélite) o observaciones introducidas por el usuario.<br/>
+Estos eventos se almacenan con el siguiente formato: 
+
+    dd/mm/aaaa hh:mm [tipo de evento] [descripción del evento]
+Finalmente, hemos añadido un buscador con el que se pueden ver todos los eventos y filtrar por tipo, fecha o hora.
+
+---
 *Uso de la inteligencia artificial: Nuestro grupo sigue dispuesto a evitar el uso de la IA en lo máximo posible, limitándonos a busquedas excepcionales de ayuda que no se puedan resolver en la documentación oficial del lenguaje de programación. Hasta la fecha (20-11-2026), no se ha hecho ninguna consulta a dichas herramientas.*
 
