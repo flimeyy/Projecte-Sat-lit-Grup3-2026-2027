@@ -21,24 +21,31 @@ La 2ª versión de nuestro proyecto ha requerido cambios significativos. Desde l
 
 #### 1. Protocolo de aplicación:
 Debido a que las nuevas adiciones al satélite requieren nuevos tipos de mensajes, los cuales la aplicación de Python tendrá que saber diferenciar. Para poder diferenciar cada mensaje, hemos añadido un caracter identificativo a cada mensaje que varia en función del objetivo de dicho mensaje. En nuestro caso, hemos seguido el siguiente protocolo.
-+ __Iniciación, temperaturas y humedades (1):__ Los mensajes que comiencen por el carácter '1' seran los que indiquen la inicialización del sistema o los que lleven la información captada por el sensor DHT del satélite.<br/>
-  Si el mensaje es enviado desde Python, este tendrá esta forma: __*"1:[indicador de iniciación(1)/pausa(0)]"*__, donde "1:1" indica que se ha de empezar la recepción y "1:0" que se ha de pausar.<br/>
-  En cambio, si el Python es el que recibe el mensaje, lo recibirá con la siguiente estructura: __*"1:[dato de humedad(%)]:[dato de temperatura(ºC)]"*__. En caso de que este configurado para que las medias de temperatura se calculen desde el satélite, el mensaje se enviará de la siguiente forma: __*"1:[dato de humedad(%)]:[dato de temperatura(ºC)]:[dato de media de temperaturas(ºC)]"*__. Python se encargará de separar el mensaje y asignar cada dato a us respectiva variable.
 
-+ __Medias de temperarura (2):__ Los mensajes introducidos por el carácter '2' indican donde se ha de realizar el cálculo de las medias y el resultado de estas.<br/>
-Si el mensaje es enviado desde Python, significará que indica dónde se ha de calcular la media de temperatura, el cual se puede realizar en Python(0), o en el satélite(1). De esta manera, estos mensajes seguirán: __*"2:[indicador de cálculo en Python(0)/satélite(1)]"*__.<br/>
+  1. Mensajes enviados por el satélite:
 
+     + __Datos de temperatura y humedad (1):__ Los mensajes que comiencen por el carácter '1' seran los que lleven la información captada por el sensor DHT del satélite. Estos mensajes seguirán la siguiente estructura: __*"1:[dato de humedad(%)]:[dato de temperatura(ºC)]"*__. En caso de que este configurado para que las medias de temperatura se calculen desde el satélite, el mensaje se enviará de la siguiente forma: __*"1:[dato de humedad(%)]:[dato de temperatura(ºC)]:[dato de media de temperaturas(ºC)]"*__. Python se encargará de separar el mensaje y asignar cada dato a us respectiva variable.
 
-+ __Alertas (3):__ Los mensajes que empiecen con un '3' seran aquellos que le indiquen a Pyhton que estan habiendo problemas, ya sean o de comunicación o de temperatura. Estos mensajes los recibirá Python con la siguiente estructura: __"*3:[indicador de tipo de alerta (0/1/2)]"*__.<br/>
-En caso de haber un problema de comunicación con el satélite, este enviará el mensaje: *"3:0"*.<br/>
+      + __Alertas (3):__ Los mensajes que empiecen con un '3' seran aquellos que le indiquen a Pyhton que estan habiendo problemas, ya sean o de comunicación o de temperatura. Estos mensajes los recibirá Python con la siguiente estructura: __"*3:[indicador de tipo de alerta (0/1/2)]"*__.<br/>
+En caso de haber un problema de comunicación con el satélite, la estación de tierra enviará el mensaje: *"3:0"*.<br/>
 Si hay algun problema con el sensor DHT de temperatura y humedad, el mensaje será: *"3:1"*.<br/>
 Por último, si se detecta que la media ha superado el límite de temperatura préviamente introducido por el usuario, la alerta se enviará de esta forma: *"3:2"*.<br/>
 
-+ __Sensor de distancia (4):__ Los mensajes que tengan como primer carácter '4' indicaran información en relación al sensor de distancia.<br/>
-Si el mensaje es enviado por Python, significará que este lleva consigo el grado de rotación nuevo introducido por el usuario. Por tanto, el mensaje se veria tal que así: __*"4:[grado de rotación(º)]"*__.<br/>
-No obstante, si el mensaje lo recibe Python, será un mensaje del satélite que informa de las datos captados por los senores ultrasónicos. De esta manera, el mensaje se estructurará de esta forma: __*"4:[distancia captada (sensor1)]:[distancia captada (sensor2)]:[rotación actual]"*__.
+      + __Sensor de distancia (4):__ Los mensajes que tengan como primer carácter '4' indicaran información en relación al sensor de distancia. El satélite enviará los datos de los sensores de ultrasonidos de la siguiente forma: __*"4:[distancia captada (sensor1)]:[distancia captada (sensor2)]:[rotación actual]"*__.
+    
+      + __Posición del satélite (7):__ Los mensajes que tengan como primer carácter '4' indicaran la posición del satélite para graficar la órbita. Estos mensajes seguirán la siguiente forma: __*"7:[posición en el eje x]:[posición en el eje y]:[posición en el eje z]"*__.
+    
+  2. Mensajes enviados desde la interfaz de python:
 
- + __Periodio de transmisión (5):__ El mensaje que tenga como primer carácter el '5' será el que modifique el periodo de transmisión. El mensaje se enviará desde Python al satélite con la siguiente estuctura __*"5:[valor de periodo de transmmisión introducido por el usuario]"*__.
+      + __Comándos del sensor de temperatura y humedad (1):__ Los mensajes que comiencen por el carácter '1' dan la orden de iniciar (1) parar (2) o reanudar (1) la transmisión de datos de temperatura y humedad. Estos mensajes seguirán la siguiente estructura: __*"1:[Comando]*"__.
+    
+      + __Cálculo de media (2):__ Los mensajes que comiencen por el carácter '2' deciden donde se calcula la media de temperatura, en tierra (0) o en el satélite (1). Estos mensajes seguirán la siguiente estructura: __*"2:[Comando]*"__.
+    
+      + __Alerta (3):__ En caso de que las medias de temperatura se calculen en el python y se supere la media establecida, el código de python enviará al arduino tierra el mensaje __*"3*"__ para encender el led de error. Este mensaje no llegará al arduino satélite.
+    
+      + __Comandos de los sensores de ultrasonidos (4):__ Los mensajes que empiecen por el carácter '4' dan una orden relacionada con la rotación de los sensores de ultrasonidos. Estos mensajes seguirán la siguiente estructura: __*"4:[valor]:0*"__. El valor es un número entero entre 0 y 180 o -1. Si está entre 0 y 180, el servomotor establecerá la rotacón al ángulo dado. Si el valor es -1, el servomotor volverá a rotar con normalidad.
+
+      + __Periodio de transmisión (5):__ El mensaje que tenga como primer carácter el '5' será el que modifique el periodo de transmisión. El mensaje se enviará desde Python al satélite con la siguiente estuctura __*"5:[valor de periodo de transmmisión introducido por el usuario]"*__.
 
 
 #### 2. Cálculo de medias de temperatura y límite:
