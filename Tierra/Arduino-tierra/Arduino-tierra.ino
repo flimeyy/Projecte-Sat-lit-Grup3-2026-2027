@@ -1,86 +1,160 @@
-// Comunicación entre placas arduino
+// Comunicación entre placas Arduino mediante puerto serie por software (LoRa)
 #include <SoftwareSerial.h>
-int i;
-SoftwareSerial mySerial(10, 11); // RX, TX x e
-//////////////////////////////
-// Led de la tierra
-const int led1 = 13;
-const int led_error = 12;
-int esperandoTimeout = 0;
-int nextTimeout = 0;
-int temp = 0;
-int flag = 0;
+SoftwareSerial mySerial(10, 11); // RX = pin 10, TX = pin 11
 
-int CalcularChecksum (char msj[]) {
-  int suma=0;
-  int checksum;
-  for (int i=0;i<strlen(msj)-3;i++) { //sumamos todos los caracteres en ascii. a diferencia del satelite, aqui no sumamos los tres ultimos caracteres, ya que sera un mensaje proviniente del satelite que vendra con su propio checksum
-    suma=suma+msj[i];
+// LEDs indicadores de estado en la estación de Tierra
+const int led1 = 13;        // Indica recepción de datos desde el satélite
+const int led_error = 12;   // Indica alerta o pérdida de enlace
+
+unsigned long lastRxTime = 0;         // Último instante en que se recibió un mensaje válido del satélite
+bool timeoutReported = false;         // Evita repetir la alerta de timeout mientras persista el corte
+const unsigned long TIMEOUT_MS = 10000UL; // Tiempo máximo sin recibir datos antes de reportar "3:0"
+
+String pcBuffer = "";   // Buffer de caracteres recibidos desde el PC por Serial
+String satBuffer = "";  // Buffer de caracteres recibidos desde el satélite por mySerial
+
+// Calcula el checksum de 8 bits de una trama excluyendo los últimos 3 caracteres ("*XX")
+int CalcularChecksum(char msj[]) {
+  int suma = 0;
+  int len = strlen(msj);
+  if (len < 4) return -1;
+  for (int idx = 0; idx < len - 3; idx++) {
+    suma += (uint8_t)msj[idx];
   }
-  checksum=suma%256; //la suma puede superar el valor 255. una manera de reducirlo es truncandolo con %256
-  return checksum; //nos devuelve un numero entero, el cual sera nuestro checksum, pero en ascii
+  return suma % 256;
 }
 
-bool Comprobar(char msj[]) { //la función que se asegurará que los checksums que se envian son los mismos que se reciben
-   char esperado[3]; //el checksum de 2 caracteres que esperamos que nos llegue (vector de 3 para el \0)
-   int n=strlen(msj); //guardamos la longitud de msj porque lo usaremos varias veces en la funcion
-   if ((n<4)||(msj[n-3] != '*')) //casos en los que estamos seguros que no hemos recibido el mensaje correcto
-      return false;
-
-   sprintf(esperado,"%02X",CalcularChecksum(msj));
-   return strcmp(esperado,&msj[n-2])==0; //comparamos si el checksum que deberia llegar (esperado) es igual al que nos llega (ultimos 2 caracteres de msj). ponemos & para que siga leyendo desde la posicion indicada (strlen(msj)-2)
+// Verifica que la trama tenga formato "*XX" y que su checksum coincida con el calculado
+bool Comprobar(char msj[]) {
+  char esperado[3];
+  int n = strlen(msj);
+  if ((n < 4) || (msj[n - 3] != '*')) {
+    return false;
+  }
+  int calc = CalcularChecksum(msj);
+  if (calc < 0) return false;
+  sprintf(esperado, "%02X", calc);
+  return strcmp(esperado, &msj[n - 2]) == 0;
 }
 
 void setup() {
-   pinMode(led1, OUTPUT);
-   pinMode(led_error, OUTPUT);
-   Serial.begin(9600);
-   mySerial.begin(9600);
+  pinMode(led1, OUTPUT);
+  pinMode(led_error, OUTPUT);
+  digitalWrite(led1, LOW);
+  digitalWrite(led_error, LOW);
+
+  Serial.begin(9600);    // Comunicación con el PC / interfaz gráfica
+  mySerial.begin(9600);  // Comunicación con el módulo LoRa
+
+  pcBuffer.reserve(64);
+  satBuffer.reserve(64);
+
+  lastRxTime = millis();
 }
+
+// Valida, filtra y reenvía al PC las tramas recibidas desde el satélite
+void procesarLineaSatelite(String data) {
+  data.trim();
+  if (data.length() == 0) return;
+
+  // Actualiza el reloj de vigilancia de enlace al recibir actividad del satélite
+  unsigned long ahora = millis();
+  lastRxTime = ahora;
+  timeoutReported = false;
+
+  char cdata[64];
+  data.toCharArray(cdata, sizeof(cdata));
+
+  // Comprueba checksum si la trama contiene '*'; las tramas sin '*' pasan directamente
+  bool valido = (data.indexOf('*') == -1) ? true : Comprobar(cdata);
+  if (valido) {
+    int codigo = data.substring(0, 1).toInt();
+    if (codigo == 3) {
+      // Código 3 corresponde a alertas del satélite
+      digitalWrite(led_error, HIGH);
+      Serial.println(data);
+    } else if (codigo != 0) {
+      // Reenvía telemetría útil (omite el latido "0") y apaga el LED de error
+      Serial.println(data);
+      digitalWrite(led_error, LOW);
+    }
+  }
+}
+
+// Drena posibles bytes pendientes de mySerial antes de transmitir un comando al satélite
+void transmitirAlSatelite(const String& cmd) {
+  while (mySerial.available() > 0) {
+    char c = (char)mySerial.read();
+    if (c == '\n') {
+      procesarLineaSatelite(satBuffer);
+      satBuffer = "";
+    } else if (c != '\r' && satBuffer.length() < 63) {
+      satBuffer += c;
+    }
+  }
+
+  mySerial.print(cmd+'\n');
+  mySerial.flush();
+  delay(20); // Breve margen para estabilizar la transmisión serie
+}
+
+// Procesa los comandos enviados por el PC y los transmite hacia el satélite
+void procesarComandoPC(String mensaje) {
+  mensaje.trim();
+  if (mensaje.length() == 0) return;
+
+  if (mensaje == "3") {
+    digitalWrite(led_error, HIGH);
+    transmitirAlSatelite(mensaje);
+  } else {
+    transmitirAlSatelite(mensaje);
+    digitalWrite(led_error, LOW);
+  }
+}
+
 void loop() {
-   int i = millis();
-   // Comunicación entre placas arduino
-   // Recepción:
-   if (mySerial.available()) {
-      digitalWrite(led1, HIGH);
-      String data = mySerial.readString();
-      //Serial.println(data);
-      data.trim();
-      char cdata[44]; //hacemos una variable que lo único que hará será permitirnos trabajar con data como un char[] y asi poder usar 'Comprobar'
-      data.toCharArray(cdata,44);
+  unsigned long ahora = millis();
 
-      //if (Comprobar(cdata)){
-         //Serial.println("funciona");
-         //Serial.println(data);
-         int codigo = data.substring(0).toInt();
-         if (codigo == 3){
-            digitalWrite(led_error, HIGH);
-            Serial.print(data);
-         } else if (codigo != 0) {
-            Serial.println(data); // No usamos la función .println() debido a que la información recibida de la otra placa Arduino ya viene con un \n (Se envia con un .println())
-            digitalWrite(led_error,LOW);
-         }
-         digitalWrite(led1, LOW);
-         flag = 0;
-      //}
-      nextTimeout = millis() + 5000;
-      temp = millis();
-      if (nextTimeout <= temp && flag == 0 && nextTimeout/temp>0){ // Hemos añadido la división para evitar que haya un error por culpa de la conversión del millis()
-         digitalWrite(led_error,HIGH);
-         Serial.println("3:0");
-         nextTimeout = millis() + 5000;
-         flag = 1;
+  // Lectura no bloqueante de tramas provenientes del satélite
+  bool recibiendo = false;
+  while (mySerial.available() > 0) {
+    recibiendo = true;
+    digitalWrite(led1, HIGH);
+    char c = (char)mySerial.read();
+    if (c == '\n') {
+      procesarLineaSatelite(satBuffer);
+      satBuffer = "";
+    } else if (c != '\r') {
+      if (satBuffer.length() < 63) {
+        satBuffer += c;
+      } else {
+        satBuffer = "";
       }
-   }
+    }
+  }
+  if (!recibiendo) {
+    digitalWrite(led1, LOW);
+  }
 
-   if(Serial.available()){
-      String mensaje = Serial.readString();
-      if (mensaje == "3")
-         digitalWrite(led_error, HIGH);
-      else {
-         Serial.println("F");
-         mySerial.println(mensaje);
-         digitalWrite(led_error, LOW);
+  // Detecta pérdida de comunicación si transcurren TIMEOUT_MS sin recibir nada del satélite
+  if ((ahora >= lastRxTime) && ((ahora - lastRxTime) >= TIMEOUT_MS) && !timeoutReported) {
+    digitalWrite(led_error, HIGH);
+    Serial.println("3:0");
+    timeoutReported = true;
+  }
+
+  // Lectura no bloqueante de comandos provenientes del PC
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n') {
+      procesarComandoPC(pcBuffer);
+      pcBuffer = "";
+    } else if (c != '\r') {
+      if (pcBuffer.length() < 63) {
+        pcBuffer += c;
+      } else {
+        pcBuffer = "";
       }
-   }
+    }
+  }
 }
