@@ -89,6 +89,8 @@ Estos eventos se almacenan con el siguiente formato:
     dd/mm/aaaa hh:mm [tipo de evento] [descripción del evento]
 Finalmente, hemos añadido un buscador con el que se pueden ver todos los eventos y filtrar por tipo, fecha o hora.
 
-NOTA: El video de la versión 3 se publicará relativamente tarde debido a un problema que hemos tenido con los archivos, los cuales se han corrompido.
+#### 5. Video explicativo: Versión 3
+[<img width="915" height="515" alt="image" src="https://github.com/user-attachments/assets/c75fec9e-deb5-4a30-ae24-640134d519a3"/>](https://drive.google.com/file/d/1MCihxp6k1HGm1fGciC75r7_PloGUvklb/view?usp=sharing)
+
 ---
 *Uso de la inteligencia artificial: Nuestro grupo sigue dispuesto a evitar el uso de la IA en lo máximo posible, limitándonos a busquedas excepcionales de ayuda que no se puedan resolver en la documentación oficial del lenguaje de programación. Hasta la fecha (06-12-2026), se ha realizado una búsqueda a través de estas herramientas).*
