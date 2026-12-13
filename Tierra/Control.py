@@ -1,6 +1,10 @@
+# FORMATO DE TRAMA (con el Arduino de Tierra, en ambos sentidos): [len][tipo][datos...]
+# len = número de bytes que siguen al propio byte len.
+
 import tkinter as tk
 from tkinter import messagebox
 import serial, threading, time
+import struct  # NUEVO: para decodificar los enteros de 32 bits de la posición orbital
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -13,12 +17,12 @@ import re
 from PIL import Image  # Necesario para cargar la textura de la esfera 3D (pip install pillow)
 
 # Configuración del puerto serie conectado a la estación de Tierra
-device = "COM3"
-mySerial = serial.Serial(device, 9600, timeout=0.1, write_timeout=0.5)
+device = "/dev/ttyACM1"
+mySerial = serial.Serial(device, 9600, timeout=0.1, write_tjhimeout=0.5)
 serial_lock = threading.Lock()  # Sincroniza accesos concurrentes de lectura y escritura serie
 
 media_tierra = 1  # 1 = calcula media en Tierra; 0 = calcula media en el satélite
-trozos = []       # Última trama dividida por ':'
+trozos = []       # Última trama convertida a lista de campos (como texto)
 
 # Estados de los botones de filtro en el visor de eventos
 alerta_bool = False
@@ -26,9 +30,6 @@ comando_bool = False
 observacion_bool = False
 
 R_EARTH = 6371000.0  # Radio terrestre en metros para normalizar coordenadas orbitales a radio 1
-regex_posicion = re.compile(
-    r"7:([\d\.-]+):([\d\.-]+):([\d\.-]+)"
-)
 
 # Colas thread-safe para pasar datos desde el hilo lector serie a los gráficos y la interfaz
 cola_temp = queue.Queue()    # Tramas de telemetría de temperatura/humedad (1) y alertas (3)
@@ -41,18 +42,17 @@ y_orbita = []
 z_orbita = []
 
 # Archivo de registro de comandos, alertas y observaciones
-eventos = open("eventos.txt", "a+", encoding="utf-8")
+eventos = open("/home/ramon/Documentos/UPC/CC/proyecto/Tierra/eventos.txt", "a+", encoding="utf-8")
 hilo_temp_iniciado = False  # Controla que el hilo de la gráfica de temperatura se lance una sola vez
 
 
-# Envía un comando terminado en '\n' hacia el Arduino de Tierra de forma segura entre hilos
-def enviar_comando(mensaje: str):
-    limpio = mensaje.strip()
-    if not limpio:
+# Envía una trama binaria [len][datos...] hacia el Arduino de Tierra de forma segura entre hilos
+def enviar_comando(datos: list):                                 
+    if not datos:                                                  
         return
     with serial_lock:
         try:
-            mySerial.write((limpio + "\n").encode("utf-8"))
+            mySerial.write(bytes([len(datos)] + datos))            
             mySerial.flush()
             time.sleep(0.05)
             print("Se está enviando el mensaje")
@@ -75,36 +75,42 @@ def lectura():
     window.after(100, actualizar_orbita)
 
 
-# Hilo en segundo plano que lee líneas del puerto serie y las clasifica según su tipo
+# Hilo en segundo plano que lee tramas binarias del puerto serie y las clasifica según su tipo
 def leer_linea():
     while True:
         try:
             with serial_lock:
                 esperando = mySerial.in_waiting
                 if esperando > 0:
-                    linea = mySerial.readline().decode('utf-8', errors='replace').rstrip()
+                    b = mySerial.read(1)                                    
+                    n = b[0] if b else 0                                 
+                    datos = mySerial.read(n) if 0 < n <= 15 else b""       
+                    if len(datos) != n:                                    
+                        datos = b""
                 else:
-                    linea = None
+                    datos = None                                            
 
-            if not linea:
+            if not datos:                                                   
                 time.sleep(0.01)
                 continue
 
-            print(linea)
+            print(list(datos))                                             
+            tipo = datos[0]                                               
 
-            # Si la línea contiene posición orbital ("7:x:y:z"), la envía a la cola orbital
-            match_pos = regex_posicion.search(linea)
-            if match_pos:
-                x_m = float(match_pos.group(1))
-                y_m = float(match_pos.group(2))
-                z_m = float(match_pos.group(3))
+            # Si la trama es posición orbital (tipo 7: x, y, z como int32), la envía a la cola orbital
+            if tipo == 7 and len(datos) >= 13:                              
+                x_m, y_m, z_m = struct.unpack(">iii", datos[1:13])         
                 cola_orbita.put((x_m / R_EARTH, y_m / R_EARTH, z_m / R_EARTH))
                 continue
 
-            # Separa los campos por ':' y elimina el checksum "*XX" del último campo si existe
+            # Convierte la trama a la lista de campos (texto) que ya usaba el resto del programa
             global trozos
-            trozos = linea.split(":")
-            trozos[-1] = trozos[-1].split("*")[0]
+            if tipo == 4 and len(datos) >= 6:                               
+                d1 = int.from_bytes(datos[1:3], "big")                      
+                d2 = int.from_bytes(datos[3:5], "big")                      
+                trozos = ["4", str(d1), str(d2), str(datos[5])]             
+            else:
+                trozos = [str(v) for v in datos]                            
             if trozos[0] in ("1", "3"):
                 cola_temp.put(trozos)
             elif trozos[0] == "4":
@@ -192,7 +198,7 @@ def recepcion():
                 else:
                     cont_medias = 0
                 if cont_medias == 3:
-                    enviar_comando("3")
+                    enviar_comando([3])                                     
                     registrar_evento("Alerta        Se ha superado el límite de temperatura introducido")
             else:
                 media = float(trozos_msg[3])
@@ -213,7 +219,7 @@ def recepcion():
 
             i += 1
 
-        # Gestiona las alertas recibidas desde el satélite ("3:codigo_alerta")
+        # Gestiona las alertas recibidas desde el satélite (tipo 3, código de alerta)
         elif trozos_msg[0] == "3" and len(trozos_msg) >= 2:
             if trozos_msg[1] == "1":
                 registrar_evento("Alerta        El sensor del satélite no funciona")
@@ -226,11 +232,11 @@ def recepcion():
                 messagebox.showwarning(title="Alerta", message="Se ha superado el límite de temperatura introducido")
 
 
-# Envía orden de iniciar medición ("1:1") y lanza el hilo de recepción de temperatura si aún no existe
+# Envía orden de iniciar medición ([1, 1]) y lanza el hilo de recepción de temperatura si aún no existe
 def iniciar():
     global hilo_temp_iniciado
     registrar_evento("Comando       Iniciar medicion de temperatura y humedad")
-    enviar_comando("1:1")
+    enviar_comando([1, 1])                                                  
     print("Funciona")
     if not hilo_temp_iniciado:
         hilo_temp_iniciado = True
@@ -238,35 +244,35 @@ def iniciar():
         threadRecepcion.start()
 
 
-# Envía orden de pausar medición de temperatura y humedad ("1:0")
+# Envía orden de pausar medición de temperatura y humedad ([1, 0])
 def pausar():
     registrar_evento("Comando       Pausar medicion de temperatura y humedad")
-    enviar_comando("1:0")
+    enviar_comando([1, 0])                                                 
     print("Funciona")
 
 
-# Envía orden de reanudar medición de temperatura y humedad ("1:1")
+# Envía orden de reanudar medición de temperatura y humedad ([1, 1])
 def reanudar():
     registrar_evento("Comando       Reanudar medicion de temperatura y humedad")
-    enviar_comando("1:1")
+    enviar_comando([1, 1])                                                
     print("Funciona")
 
 
-# Valida el periodo introducido y envía el comando "5:<segundos>" al satélite
+# Valida el periodo introducido y envía el comando [5, segundos] al satélite
 def modificar_periodo():
     periodo = periodo_entry.get().strip()
-    if not periodo.isdigit() or int(periodo) <= 0:
-        messagebox.showerror(title="Alerta", message="¡Introduce un periodo válido en segundos (entero > 0)!")
+    if not periodo.isdigit() or int(periodo) <= 0 or int(periodo) > 255:    
+        messagebox.showerror(title="Alerta", message="¡Introduce un periodo válido en segundos (entero entre 1 y 255)!")   
         return
     registrar_evento("Comando       Modificado el periodo de transmision de datos de temperatura y humedad a " + periodo + " segundos")
-    enviar_comando("5:" + periodo)
+    enviar_comando([5, int(periodo)])                                       
     print("Funciona")
 
 
-# Activa el cálculo de media en el satélite pasando el límite actual del deslizador ("2:1:<limite>")
+# Activa el cálculo de media en el satélite pasando el límite actual del deslizador ([2, 1, limite])
 def mediasat():
-    limite = str(limite_slider.get())
-    mensaje = "2:1:" + limite
+    limite = int(limite_slider.get())                                       
+    mensaje = [2, 1, limite]                                              
     registrar_evento("Comando       Calcular la media de temperatura en el satélite")
     enviar_comando(mensaje)
     print(mensaje)
@@ -274,33 +280,33 @@ def mediasat():
     media_tierra = 0
 
 
-# Cambia el cálculo de media a Tierra ("2:0")
+# Cambia el cálculo de media a Tierra ([2, 0])
 def mediatierra():
     registrar_evento("Comando       Calcular la media de temperatura en tierra")
-    enviar_comando("2:0")
+    enviar_comando([2, 0])                                                  
     global media_tierra
     media_tierra = 1
 
 
-# Valida el ángulo (0-180°) y envía la posición fija del servomotor ("4:<angulo>:0")
+# Valida el ángulo (0-180°) y envía la posición fija del servomotor ([4, angulo])
 def mandar_angulo():
     mensaje = insertar_grado.get().strip()
     try:
         valor = int(mensaje)
         if 0 <= valor <= 180:
             registrar_evento("Comando       Modificado el ángulo del sensor de ultrasonidos a " + mensaje + "º")
-            enviar_comando("4:{}:0".format(valor))
-            print("4:{}:0".format(valor))
+            enviar_comando([4, valor])                                   
+            print([4, valor])                                               
         else:
             raise ValueError
     except ValueError:
         messagebox.showerror(title="Alerta", message="¡El valor introducido no es un entero entre 0 y 180!")
 
 
-# Reactiva la rotación continua del servomotor ("4:-1:0")
+# Reactiva la rotación continua del servomotor ([4, 255])
 def reiniciar_rotacion():
     registrar_evento("Comando       Reiniciada la rotacion del sensor de utrasonidos")
-    enviar_comando("4:-1:0")
+    enviar_comando([4, 255])                                               
 
 
 # Lanza el hilo encargado de dibujar el gráfico polar/cartesiano del radar ultrasónico
@@ -315,7 +321,7 @@ def Introducir_observacion():
     registrar_evento("Observacion   " + Observacion.get())
 
 
-# Hilo que consume datos del radar ("4:d1:d2:angulo") y dibuja el barrido de los dos sensores
+# Hilo que consume datos del radar ("4", d1, d2, angulo) y dibuja el barrido de los dos sensores
 def plot_angulos():
     angle1 = []
     value1 = []

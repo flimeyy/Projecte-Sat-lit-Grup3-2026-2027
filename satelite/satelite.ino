@@ -1,3 +1,7 @@
+// FORMATO DE TRAMA (ambos sentidos):  [len][tipo][datos...]            (Tierra -> satélite)
+//                                     [len][tipo][datos...][checksum]  (satélite -> Tierra)
+// len = número de bytes que vienen DESPUÉS del propio byte len.
+
 // Definiciones necesarias para el sensor de temperatura y humedad DHT11
 #include <DHT.h>
 #define DHTPIN 2        // Pin digital conectado a la señal de datos del DHT11
@@ -9,7 +13,9 @@ unsigned long nextTimeoutHT = 0;  // Marca de tiempo de referencia para el timeo
 // Declaraciones para la comunicación serie por software (enlace LoRa)
 #include <SoftwareSerial.h>
 SoftwareSerial mySerial(10, 11); // RX = pin 10, TX = pin 11
-String rxBuffer = "";            // Buffer acumulado para tramas recibidas por mySerial
+uint8_t rxBuffer[16];            // MODIFICADO (antes: String rxBuffer = "";)
+uint8_t rxIdx = 0;               // NUEVO: bytes acumulados en rxBuffer
+unsigned long rxUltimo = 0;      // NUEVO: instante del último byte recibido (para resincronizar)
 
 // LED indicador y temporizadores de control
 const int led = 12;              // LED de estado/actividad en el satélite
@@ -64,23 +70,23 @@ double r = 0;                                // Radio orbital total (R_EARTH + A
 
 unsigned long servo_dellay = 0;              // Último instante en que avanzó el ángulo del servo
 
-char msj[40];                                // Buffer de texto para construir tramas de salida
+uint8_t msj[16];                            
 int checksum = 0;                            // Checksum calculado para la trama actual
 
 // Calcula el checksum de 8 bits sumando los bytes del mensaje y tomando módulo 256
-int CalcularChecksum(char msj[]) {
+int CalcularChecksum(uint8_t msj[], uint8_t n) {     
   int suma_chk = 0;
-  for (unsigned int idx = 0; idx < strlen(msj); idx++) {
-    suma_chk += (uint8_t)msj[idx];
+  for (unsigned int idx = 0; idx < n; idx++) {      
+    suma_chk += msj[idx];                         
   }
   return suma_chk % 256;
 }
 
-// Añade "*XX" con el checksum en hexadecimal y envía la trama por mySerial
-void Enviar(char msj[], int chk) {
-  char checkmsj[44];
-  sprintf(checkmsj, "%s*%02X", msj, chk);
-  mySerial.println(checkmsj);
+// Envía la trama binaria: [len][msj...][checksum]
+void Enviar(uint8_t msj[], uint8_t n, int chk) {     
+  mySerial.write(n + 1);                            
+  mySerial.write(msj, n);                           
+  mySerial.write((uint8_t)chk);                      
   mySerial.flush();
 }
 
@@ -91,7 +97,6 @@ void setup() {
 
   Serial.begin(9600);    // Puerto serie USB hacia el PC / Monitor Serie
   mySerial.begin(9600);  // Puerto serie hacia el módulo LoRa
-  rxBuffer.reserve(64);  // Reserva memoria para evitar fragmentación del String
   dht.begin();           // Inicializa el sensor DHT11
 
   pinMode(led, OUTPUT);
@@ -121,7 +126,7 @@ void setup() {
   Serial.println("SATELITE LISTO - ESCUCHANDO COMANDOS EN MY SERIAL (10,11)");
 }
 
-// Calcula la posición 3D (x, y, z) en órbita, la muestra por USB y la envía por LoRa ("7:x:y:z")
+// Calcula la posición 3D (x, y, z) en órbita, la muestra por USB y la envía por LoRa (tipo 7)
 void simulate_orbit(unsigned long ms, double inclination, int ecef) {
   double t_sim = (ms / 1000.0) * TIME_COMPRESSION;
   double angle = 2 * PI * (t_sim / real_orbital_period);
@@ -148,62 +153,58 @@ void simulate_orbit(unsigned long ms, double inclination, int ecef) {
   Serial.print(z);
   Serial.println(" m)");
 
-  mySerial.print("7:");
-  mySerial.print(x);
-  mySerial.print(":");
-  mySerial.print(y);
-  mySerial.print(":");
-  mySerial.println(z);
-  mySerial.flush();
+  long v[3] = {(long)x, (long)y, (long)z};                 
+  msj[0] = 7;                                              
+  for (int k = 0; k < 3; k++) {                            
+    for (int b = 0; b < 4; b++) {                          
+      msj[1 + 4 * k + b] = (v[k] >> (24 - 8 * b)) & 0xFF;  
+    }
+  }
+  checksum = CalcularChecksum(msj, 13);                    
+  Enviar(msj, 13, checksum);                              
 }
 
 // Interpreta y ejecuta los comandos recibidos desde Tierra o desde el puerto serie USB
-void procesarComando(String comando) {
-  comando.trim();
-  if (comando.length() == 0) return;
+void procesarComando(uint8_t *c, uint8_t n) {
+  if (n == 0) return;                          
 
   // Indica visualmente la recepción del comando mediante un breve pulso en el LED
   digitalWrite(led, HIGH);
   delay(10);
   digitalWrite(led, LOW);
 
-  Serial.print("CMD RX SATELITE: [");
-  Serial.print(comando);
-  Serial.println("]");
+  Serial.print("CMD RX SATELITE: tipo=");      
+  Serial.println(c[0]);                        
 
-  int fin = comando.indexOf(':');
-  int codigo = (fin != -1) ? comando.substring(0, fin).toInt() : comando.toInt();
+  int codigo = c[0];                         
+  int fin = (n > 1) ? 1 : -1;                 
 
   // Código 1 -> Activar (1:1) o pausar (1:0) medición de temperatura y humedad
   if (codigo == 1 && fin != -1) {
-    int sub = comando.substring(fin + 1).toInt();
+    int sub = c[1];                            
     temperatura = (sub == 1) ? 1 : 0;
     Serial.print("Estado temperatura -> ");
     Serial.println(temperatura);
   }
   // Código 2 -> Seleccionar cálculo de media en Tierra (2:0) o en Satélite con límite (2:1:limite)
   else if (codigo == 2 && fin != -1) {
-    String resto = comando.substring(fin + 1);
-    int sep2 = resto.indexOf(':');
-    int sub = (sep2 != -1) ? resto.substring(0, sep2).toInt() : resto.toInt();
+    int sub = c[1];                            
     if (sub == 0) {
       mediasat = 0;
       Serial.println("Media calculada en TIERRA");
     } else if (sub == 1) {
       mediasat = 1;
-      if (sep2 != -1) {
-        limite = resto.substring(sep2 + 1).toInt();
+      if (n > 2) {                             
+        limite = c[2];                         
       }
       Serial.print("Media en SATELITE activa. Nuevo limite: ");
       Serial.println(limite);
     }
   }
-  // Código 4 -> Fijar ángulo del servo (4:grado:...) o reactivar rotación automática (4:-1:...)
+  // Código 4 -> Fijar ángulo del servo (4:grado) o reactivar rotación automática (4:255)
   else if (codigo == 4 && fin != -1) {
-    String resto = comando.substring(fin + 1);
-    int sep2 = resto.indexOf(':');
-    int mensaje = (sep2 != -1) ? resto.substring(0, sep2).toInt() : resto.toInt();
-    if (mensaje != -1) {
+    int mensaje = c[1];                       
+    if (mensaje != 255) {                
       grado = constrain(mensaje, 0, 180);
       rotar = false;
       servoMotor.write(grado);
@@ -214,9 +215,9 @@ void procesarComando(String comando) {
       Serial.println("Rotacion servo reactivada");
     }
   }
-  // Código 5 -> Modificar el periodo de muestreo de temperatura/humedad en segundos (5:seg)
+  // Código 5 -> Modificar el periodo de muestreo de temperatura/humedad en segundos (5:seg, máx 255)
   else if (codigo == 5 && fin != -1) {
-    int mensaje = comando.substring(fin + 1).toInt();
+    int mensaje = c[1];                        
     if (mensaje > 0) {
       interval = (unsigned long)mensaje * 1000UL;
       Serial.print("Nuevo periodo (ms): ");
@@ -225,37 +226,29 @@ void procesarComando(String comando) {
   }
 }
 
-String usbBuffer = ""; // Buffer acumulado para comandos enviados directamente por Serial (USB)
+uint8_t usbBuffer[16];      
+uint8_t usbIdx = 0;           
+unsigned long usbUltimo = 0;  
 
-// Lee líneas completas terminadas en '\n' tanto desde mySerial (LoRa) como desde Serial (USB)
+void leerPuerto(Stream &s, uint8_t *buf, uint8_t &idx, unsigned long &ultimo) {
+  while (s.available() > 0) {
+    unsigned long ahora = millis();
+    if (idx > 0 && ahora - ultimo > 200UL) idx = 0;   // Trama cortada: resincroniza
+    ultimo = ahora;
+    buf[idx++] = (uint8_t)s.read();
+    if (idx == 1 && buf[0] > 15) {
+      idx = 0;                                        // Longitud imposible: descarta
+    } else if (idx > buf[0]) {
+      procesarComando(&buf[1], buf[0]);               // Trama completa
+      idx = 0;
+    }
+  }
+}
+
+//lee tramas binarias tanto desde mySerial (LoRa) como desde Serial (USB)
 void leerComandosSerie() {
-  while (mySerial.available() > 0) {
-    char c = (char)mySerial.read();
-    if (c == '\n') {
-      procesarComando(rxBuffer);
-      rxBuffer = "";
-    } else if (c != '\r') {
-      if (rxBuffer.length() < 63) {
-        rxBuffer += c;
-      } else {
-        rxBuffer = ""; // Descarta trama si supera el tamaño máximo permitido
-      }
-    }
-  }
-
-  while (Serial.available() > 0) {
-    char c = (char)Serial.read();
-    if (c == '\n') {
-      procesarComando(usbBuffer);
-      usbBuffer = "";
-    } else if (c != '\r') {
-      if (usbBuffer.length() < 63) {
-        usbBuffer += c;
-      } else {
-        usbBuffer = "";
-      }
-    }
-  }
+  leerPuerto(mySerial, rxBuffer, rxIdx, rxUltimo);    
+  leerPuerto(Serial, usbBuffer, usbIdx, usbUltimo);  
 }
 
 void loop() {
@@ -305,31 +298,29 @@ void loop() {
           cont_medias = 0;
         }
 
-        // Si se supera el límite 3 veces seguidas, envía alerta "3:2"; si no, trama "1:hum:temp:media"
+        // Si se supera el límite 3 veces seguidas, envía alerta {3,2}; si no, trama {1,hum,temp,media}
         if (cont_medias == 3) {
-          sprintf(msj, "3:2");
-          checksum = CalcularChecksum(msj);
-          Enviar(msj, checksum);
+          msj[0] = 3; msj[1] = 2;                        
+          checksum = CalcularChecksum(msj, 2);        
+          Enviar(msj, 2, checksum);              
         } else {
-          char sh[10], st[10], smedia[10];
-          dtostrf(h, 1, 2, sh);
-          dtostrf(t, 1, 2, st);
-          dtostrf(media, 1, 2, smedia);
-          sprintf(msj, "1:%s:%s:%s", sh, st, smedia);
-          checksum = CalcularChecksum(msj);
-          Enviar(msj, checksum);
+          msj[0] = 1;                               
+          msj[1] = (uint8_t)h;                             
+          msj[2] = (uint8_t)t;                             
+          msj[3] = (uint8_t)media;                         
+          checksum = CalcularChecksum(msj, 4);             
+          Enviar(msj, 4, checksum);                        
         }
 
         i++;
         if (i >= 10) i = 0;
       } else {
-        // Sin media en satélite, envía humedad y temperatura en trama "1:hum:temp"
-        char sh[10], st[10];
-        dtostrf(h, 1, 2, sh);
-        dtostrf(t, 1, 2, st);
-        sprintf(msj, "1:%s:%s", sh, st);
-        checksum = CalcularChecksum(msj);
-        Enviar(msj, checksum);
+        // Sin media en satélite, envía humedad y temperatura en trama {1,hum,temp}
+        msj[0] = 1;                                        
+        msj[1] = (uint8_t)h;                               
+        msj[2] = (uint8_t)t;                               
+        checksum = CalcularChecksum(msj, 3);               
+        Enviar(msj, 3, checksum);                          
       }
     }
     digitalWrite(led, LOW);
@@ -338,22 +329,22 @@ void loop() {
 
   leerComandosSerie();
 
-  // Envía alerta "3:1" si el sensor DHT lleva 5 segundos sin devolver lecturas válidas
+  // Envía alerta {3,1} si el sensor DHT lleva 5 segundos sin devolver lecturas válidas
   if (esperandoTimeout && (currentTime - nextTimeoutHT >= 5000UL)) {
-    sprintf(msj, "3:1");
-    checksum = CalcularChecksum(msj);
-    Enviar(msj, checksum);
+    msj[0] = 3; msj[1] = 1;                             
+    checksum = CalcularChecksum(msj, 2);                   
+    Enviar(msj, 2, checksum);                              
     esperandoTimeout = false;
     nextTimeoutHT = currentTime;
   }
 
   leerComandosSerie();
 
-  // Envía trama de latido ("0") cada 3 segundos para mantener activo el enlace
+  // Envía trama de latido {0} cada 3 segundos para mantener activo el enlace
   if (currentTime - heartbeat >= 3000UL) {
-    sprintf(msj, "0");
-    checksum = CalcularChecksum(msj);
-    Enviar(msj, checksum);
+    msj[0] = 0;                                           
+    checksum = CalcularChecksum(msj, 1);                   
+    Enviar(msj, 1, checksum);                              
     heartbeat = currentTime;
   }
 
@@ -378,14 +369,15 @@ void loop() {
       distance1 = (time1 > 0) ? (time1 / 59.0f) : 0.0f;
       distance2 = (time2 > 0) ? (time2 / 59.0f) : 0.0f;
 
-      // Formatea distancias y ángulo actual en trama "4:dist1:dist2:grado"
-      char sdistance1[10], sdistance2[10], sgrado[10];
-      dtostrf(distance1, 1, 2, sdistance1);
-      dtostrf(distance2, 1, 2, sdistance2);
-      dtostrf(grado, 1, 2, sgrado);
-      sprintf(msj, "4:%s:%s:%s", sdistance1, sdistance2, sgrado);
-      checksum = CalcularChecksum(msj);
-      Enviar(msj, checksum);
+      // Trama {4, dist1_alto, dist1_bajo, dist2_alto, dist2_bajo, grado}  (distancias en cm enteros)
+      int d1 = (int)distance1;                             
+      int d2 = (int)distance2;                             
+      msj[0] = 4;                                          
+      msj[1] = d1 >> 8;  msj[2] = d1 & 0xFF;               
+      msj[3] = d2 >> 8;  msj[4] = d2 & 0xFF;               
+      msj[5] = (uint8_t)grado;                             
+      checksum = CalcularChecksum(msj, 6);                 
+      Enviar(msj, 6, checksum);                            
 
       ultimo_radar = currentTime;
     }

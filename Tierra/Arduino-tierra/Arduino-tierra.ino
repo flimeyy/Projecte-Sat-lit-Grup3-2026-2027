@@ -1,3 +1,9 @@
+// FORMATO DE TRAMA (mismo que en el satélite):
+//   Satélite -> Tierra:  [len][tipo][datos...][checksum]   (len = bytes que siguen a len)
+//   Tierra -> Satélite:  [len][tipo][datos...]             (sin checksum)
+//   Tierra -> PC:        [len][tipo][datos...]             (ya validada, sin checksum)
+//   PC -> Tierra:        [len][tipo][datos...]             (se reenvía tal cual al satélite)
+
 // Comunicación entre placas Arduino mediante puerto serie por software (LoRa)
 #include <SoftwareSerial.h>
 SoftwareSerial mySerial(10, 11); // RX = pin 10, TX = pin 11
@@ -8,33 +14,28 @@ const int led_error = 12;   // Indica alerta o pérdida de enlace
 
 unsigned long lastRxTime = 0;         // Último instante en que se recibió un mensaje válido del satélite
 bool timeoutReported = false;         // Evita repetir la alerta de timeout mientras persista el corte
-const unsigned long TIMEOUT_MS = 10000UL; // Tiempo máximo sin recibir datos antes de reportar "3:0"
+const unsigned long TIMEOUT_MS = 10000UL; // Tiempo máximo sin recibir datos antes de reportar la alerta {3,0}
 
-String pcBuffer = "";   // Buffer de caracteres recibidos desde el PC por Serial
-String satBuffer = "";  // Buffer de caracteres recibidos desde el satélite por mySerial
+uint8_t pcBuffer[16];       
+uint8_t pcIdx = 0;          
+unsigned long pcUltimo = 0; 
+uint8_t satBuffer[16];      
+uint8_t satIdx = 0;        
+unsigned long satUltimo = 0;
 
-// Calcula el checksum de 8 bits de una trama excluyendo los últimos 3 caracteres ("*XX")
-int CalcularChecksum(char msj[]) {
+// Calcula el checksum de 8 bits sumando los n primeros bytes
+int CalcularChecksum(uint8_t msj[], uint8_t n) {   
   int suma = 0;
-  int len = strlen(msj);
-  if (len < 4) return -1;
-  for (int idx = 0; idx < len - 3; idx++) {
-    suma += (uint8_t)msj[idx];
+  for (int idx = 0; idx < n; idx++) {             
+    suma += msj[idx];                              
   }
   return suma % 256;
 }
 
-// Verifica que la trama tenga formato "*XX" y que su checksum coincida con el calculado
-bool Comprobar(char msj[]) {
-  char esperado[3];
-  int n = strlen(msj);
-  if ((n < 4) || (msj[n - 3] != '*')) {
-    return false;
-  }
-  int calc = CalcularChecksum(msj);
-  if (calc < 0) return false;
-  sprintf(esperado, "%02X", calc);
-  return strcmp(esperado, &msj[n - 2]) == 0;
+// Verifica que el último byte de la trama (n bytes: tipo + datos + checksum) coincida con el checksum calculado
+bool Comprobar(uint8_t msj[], uint8_t n) {         
+  if (n < 2) return false;                         
+  return CalcularChecksum(msj, n - 1) == msj[n - 1];   
 }
 
 void setup() {
@@ -46,68 +47,73 @@ void setup() {
   Serial.begin(9600);    // Comunicación con el PC / interfaz gráfica
   mySerial.begin(9600);  // Comunicación con el módulo LoRa
 
-  pcBuffer.reserve(64);
-  satBuffer.reserve(64);
-
   lastRxTime = millis();
 }
 
+//acumula bytes de un puerto; devuelve true cuando hay una trama completa
+bool leerTrama(Stream &s, uint8_t *buf, uint8_t &idx, unsigned long &ultimo) {
+  while (s.available() > 0) {
+    unsigned long ahora = millis();
+    if (idx > 0 && ahora - ultimo > 200UL) idx = 0;   // Trama cortada: resincroniza
+    ultimo = ahora;
+    buf[idx++] = (uint8_t)s.read();
+    if (idx == 1 && buf[0] > 15) {
+      idx = 0;                                        // Longitud imposible: descarta
+    } else if (idx > buf[0]) {
+      idx = 0;
+      return true;                                    // Trama completa
+    }
+  }
+  return false;
+}
+
 // Valida, filtra y reenvía al PC las tramas recibidas desde el satélite
-void procesarLineaSatelite(String data) {
-  data.trim();
-  if (data.length() == 0) return;
+void procesarTramaSatelite(uint8_t *buf, uint8_t n) {
+  if (n == 0) return;                                 
 
   // Actualiza el reloj de vigilancia de enlace al recibir actividad del satélite
   unsigned long ahora = millis();
   lastRxTime = ahora;
   timeoutReported = false;
 
-  char cdata[64];
-  data.toCharArray(cdata, sizeof(cdata));
 
-  // Comprueba checksum si la trama contiene '*'; las tramas sin '*' pasan directamente
-  bool valido = (data.indexOf('*') == -1) ? true : Comprobar(cdata);
+  // Comprueba siempre el checksum (todas las tramas del satélite lo llevan)
+  bool valido = Comprobar(buf, n);                    
   if (valido) {
-    int codigo = data.substring(0, 1).toInt();
+    int codigo = buf[0];                            
     if (codigo == 3) {
       // Código 3 corresponde a alertas del satélite
       digitalWrite(led_error, HIGH);
-      Serial.println(data);
+      Serial.write((uint8_t)(n - 1));                 
+      Serial.write(buf, n - 1);                      
     } else if (codigo != 0) {
-      // Reenvía telemetría útil (omite el latido "0") y apaga el LED de error
-      Serial.println(data);
+      // Reenvía telemetría útil (omite el latido 0) y apaga el LED de error
+      Serial.write((uint8_t)(n - 1));                 
+      Serial.write(buf, n - 1);                       
       digitalWrite(led_error, LOW);
     }
   }
 }
 
 // Drena posibles bytes pendientes de mySerial antes de transmitir un comando al satélite
-void transmitirAlSatelite(const String& cmd) {
-  while (mySerial.available() > 0) {
-    char c = (char)mySerial.read();
-    if (c == '\n') {
-      procesarLineaSatelite(satBuffer);
-      satBuffer = "";
-    } else if (c != '\r' && satBuffer.length() < 63) {
-      satBuffer += c;
-    }
+void transmitirAlSatelite(uint8_t *buf, uint8_t n) {  
+  while (leerTrama(mySerial, satBuffer, satIdx, satUltimo)) {   
+    procesarTramaSatelite(&satBuffer[1], satBuffer[0]);          
   }
 
-  mySerial.print(cmd+'\n');
+  mySerial.write(n);                            
+  mySerial.write(buf, n);                            
   mySerial.flush();
-  delay(20); // Breve margen para estabilizar la transmisión serie
 }
 
 // Procesa los comandos enviados por el PC y los transmite hacia el satélite
-void procesarComandoPC(String mensaje) {
-  mensaje.trim();
-  if (mensaje.length() == 0) return;
+void procesarComandoPC(uint8_t *buf, uint8_t n) {     
+  if (n == 0) return;                              
 
-  if (mensaje == "3") {
-    digitalWrite(led_error, HIGH);
-    transmitirAlSatelite(mensaje);
+  if (buf[0] == 3) {                                 
+    digitalWrite(led_error, HIGH);                     
   } else {
-    transmitirAlSatelite(mensaje);
+    transmitirAlSatelite(buf, n);                     
     digitalWrite(led_error, LOW);
   }
 }
@@ -117,20 +123,12 @@ void loop() {
 
   // Lectura no bloqueante de tramas provenientes del satélite
   bool recibiendo = false;
-  while (mySerial.available() > 0) {
+  if (mySerial.available() > 0) {                    
     recibiendo = true;
     digitalWrite(led1, HIGH);
-    char c = (char)mySerial.read();
-    if (c == '\n') {
-      procesarLineaSatelite(satBuffer);
-      satBuffer = "";
-    } else if (c != '\r') {
-      if (satBuffer.length() < 63) {
-        satBuffer += c;
-      } else {
-        satBuffer = "";
-      }
-    }
+  }
+  while (leerTrama(mySerial, satBuffer, satIdx, satUltimo)) {   
+    procesarTramaSatelite(&satBuffer[1], satBuffer[0]);          
   }
   if (!recibiendo) {
     digitalWrite(led1, LOW);
@@ -139,22 +137,13 @@ void loop() {
   // Detecta pérdida de comunicación si transcurren TIMEOUT_MS sin recibir nada del satélite
   if ((ahora >= lastRxTime) && ((ahora - lastRxTime) >= TIMEOUT_MS) && !timeoutReported) {
     digitalWrite(led_error, HIGH);
-    Serial.println("3:0");
+    uint8_t alerta[3] = {2, 3, 0};                    
+    Serial.write(alerta, 3);                          
     timeoutReported = true;
   }
 
   // Lectura no bloqueante de comandos provenientes del PC
-  while (Serial.available() > 0) {
-    char c = (char)Serial.read();
-    if (c == '\n') {
-      procesarComandoPC(pcBuffer);
-      pcBuffer = "";
-    } else if (c != '\r') {
-      if (pcBuffer.length() < 63) {
-        pcBuffer += c;
-      } else {
-        pcBuffer = "";
-      }
-    }
+  while (leerTrama(Serial, pcBuffer, pcIdx, pcUltimo)) { 
+    procesarComandoPC(&pcBuffer[1], pcBuffer[0]);          
   }
 }
