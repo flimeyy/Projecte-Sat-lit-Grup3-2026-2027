@@ -1,6 +1,20 @@
-// FORMATO DE TRAMA (ambos sentidos):  [len][tipo][datos...]            (Tierra -> satélite)
-//                                     [len][tipo][datos...][checksum]  (satélite -> Tierra)
-// len = número de bytes que vienen DESPUÉS del propio byte len.
+// FORMATO DE TRAMA EN AIRE (LoRa, ambos sentidos): [16][16 bytes cifrados AES-256]
+// Contenido interno antes de cifrar:
+//   Tierra -> Satélite: [tipo][datos...][padding PKCS#7 hasta 16B]
+//   Satélite -> Tierra: [tipo][datos...][checksum][padding PKCS#7 hasta 16B]
+
+// Librerías criptográficas para AES-256 (instalar "Crypto" de Rhys Weatherley)
+#include <Crypto.h>
+#include <AES.h>
+
+// Clave simétrica compartida de 256 bits (32 bytes) - DEBE SER IDÉNTICA EN TIERRA
+const uint8_t AES_KEY[32] = {
+  0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe,
+  0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77, 0x81,
+  0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7,
+  0x2d, 0x98, 0x10, 0xa3, 0x09, 0x14, 0xdf, 0xf4
+};
+AES256 aes256; // Objeto cifrador/descifrador AES-256
 
 // Definiciones necesarias para el sensor de temperatura y humedad DHT11
 #include <DHT.h>
@@ -13,9 +27,9 @@ unsigned long nextTimeoutHT = 0;  // Marca de tiempo de referencia para el timeo
 // Declaraciones para la comunicación serie por software (enlace LoRa)
 #include <SoftwareSerial.h>
 SoftwareSerial mySerial(10, 11); // RX = pin 10, TX = pin 11
-uint8_t rxBuffer[16];            // MODIFICADO (antes: String rxBuffer = "";)
-uint8_t rxIdx = 0;               // NUEVO: bytes acumulados en rxBuffer
-unsigned long rxUltimo = 0;      // NUEVO: instante del último byte recibido (para resincronizar)
+uint8_t rxBuffer[32];            // Buffer ampliado para admitir tramas cifradas de 16 bytes + len
+uint8_t rxIdx = 0;               // Bytes acumulados en rxBuffer
+unsigned long rxUltimo = 0;      // Instante del último byte recibido (para resincronizar)
 
 // LED indicador y temporizadores de control
 const int led = 12;              // LED de estado/actividad en el satélite
@@ -82,15 +96,37 @@ int CalcularChecksum(uint8_t msj[], uint8_t n) {
   return suma_chk % 256;
 }
 
-// Envía la trama binaria: [len][msj...][checksum]
-void Enviar(uint8_t msj[], uint8_t n, int chk) {     
-  mySerial.write(n + 1);                            
-  mySerial.write(msj, n);                           
-  mySerial.write((uint8_t)chk);                      
+// Aplica relleno PKCS#7 hasta 16 bytes, cifra con AES-256 y envía [16][bloque_cifrado]
+void Enviar(uint8_t msj[], uint8_t n, int chk) {
+  if (n > 14) return; // Máximo 14 bytes útiles + 1 byte checksum + >=1 byte padding = 16 bytes
+
+  uint8_t bloquePlano[16];
+  uint8_t bloqueCifrado[16];
+
+  // Copia los datos útiles y añade el byte de checksum al final
+  memcpy(bloquePlano, msj, n);
+  bloquePlano[n] = (uint8_t)chk;
+
+  // Relleno PKCS#7: completa hasta 16 bytes con el valor del número de bytes añadidos
+  uint8_t longitudReal = n + 1;
+  uint8_t pad = 16 - longitudReal;
+  for (uint8_t k = longitudReal; k < 16; k++) {
+    bloquePlano[k] = pad;
+  }
+
+  // Cifra el bloque de 16 bytes con la clave AES-256 configurada
+  aes256.encryptBlock(bloqueCifrado, bloquePlano);
+
+  // Transmite la longitud fija cifrada (16) seguida del bloque cifrado por LoRa
+  mySerial.write((uint8_t)16);
+  mySerial.write(bloqueCifrado, 16);
   mySerial.flush();
 }
 
 void setup() {
+  // Inicializa el motor criptográfico con la clave de 256 bits
+  aes256.setKey(AES_KEY, sizeof(AES_KEY));
+
   // Calcula el radio orbital y el periodo kepleriano con los parámetros configurados
   r = R_EARTH + ALTITUDE;
   real_orbital_period = 2 * PI * sqrt(pow(r, 3) / (G * M));
@@ -123,10 +159,10 @@ void setup() {
   servoMotor.attach(3);
   servoMotor.write(grado);
 
-  Serial.println("SATELITE LISTO - ESCUCHANDO COMANDOS EN MY SERIAL (10,11)");
+  Serial.println("SATELITE LISTO (AES-256 ACTIVO) - ESCUCHANDO COMANDOS EN MY SERIAL (10,11)");
 }
 
-// Calcula la posición 3D (x, y, z) en órbita, la muestra por USB y la envía por LoRa (tipo 7)
+// Calcula la posición 3D (x, y, z) en órbita, la muestra por USB y la envía cifrada por LoRa (tipo 7)
 void simulate_orbit(unsigned long ms, double inclination, int ecef) {
   double t_sim = (ms / 1000.0) * TIME_COMPRESSION;
   double angle = 2 * PI * (t_sim / real_orbital_period);
@@ -226,29 +262,51 @@ void procesarComando(uint8_t *c, uint8_t n) {
   }
 }
 
-uint8_t usbBuffer[16];      
+uint8_t usbBuffer[32];      
 uint8_t usbIdx = 0;           
 unsigned long usbUltimo = 0;  
 
-void leerPuerto(Stream &s, uint8_t *buf, uint8_t &idx, unsigned long &ultimo) {
+// Lee tramas del puerto indicado; si cifrado == true, descifra AES-256 y elimina relleno PKCS#7
+void leerPuerto(Stream &s, uint8_t *buf, uint8_t &idx, unsigned long &ultimo, bool cifrado) {
   while (s.available() > 0) {
     unsigned long ahora = millis();
     if (idx > 0 && ahora - ultimo > 200UL) idx = 0;   // Trama cortada: resincroniza
     ultimo = ahora;
     buf[idx++] = (uint8_t)s.read();
-    if (idx == 1 && buf[0] > 15) {
+    if (idx == 1 && buf[0] > 16) {
       idx = 0;                                        // Longitud imposible: descarta
     } else if (idx > buf[0]) {
-      procesarComando(&buf[1], buf[0]);               // Trama completa
+      uint8_t len = buf[0];
       idx = 0;
+
+      if (cifrado) {
+        // Las tramas cifradas por LoRa siempre miden exactamente 16 bytes
+        if (len != 16) return;
+
+        uint8_t plano[16];
+        aes256.decryptBlock(plano, &buf[1]);
+
+        // Valida y retira el relleno PKCS#7
+        uint8_t pad = plano[15];
+        if (pad == 0 || pad > 16) return; // Clave incorrecta o trama corrupta
+        for (uint8_t k = 16 - pad; k < 16; k++) {
+          if (plano[k] != pad) return;    // Integridad de padding fallida
+        }
+
+        uint8_t lenReal = 16 - pad;
+        procesarComando(plano, lenReal);
+      } else {
+        // Puerto USB local (depuración en claro)
+        procesarComando(&buf[1], len);
+      }
     }
   }
 }
 
-//lee tramas binarias tanto desde mySerial (LoRa) como desde Serial (USB)
+// Lee tramas binarias tanto desde mySerial (LoRa cifrado) como desde Serial (USB en claro)
 void leerComandosSerie() {
-  leerPuerto(mySerial, rxBuffer, rxIdx, rxUltimo);    
-  leerPuerto(Serial, usbBuffer, usbIdx, usbUltimo);  
+  leerPuerto(mySerial, rxBuffer, rxIdx, rxUltimo, true);    
+  leerPuerto(Serial, usbBuffer, usbIdx, usbUltimo, false);  
 }
 
 void loop() {
@@ -369,7 +427,7 @@ void loop() {
       distance1 = (time1 > 0) ? (time1 / 59.0f) : 0.0f;
       distance2 = (time2 > 0) ? (time2 / 59.0f) : 0.0f;
 
-      // Trama {4, dist1_alto, dist1_bajo, dist2_alto, dist2_bajo, grado}  (distancias en cm enteros)
+      // Trama {4, dist1_alto, dist1_bajo, dist2_alto, dist2_bajo, grado} (distancias en cm enteros)
       int d1 = (int)distance1;                             
       int d2 = (int)distance2;                             
       msj[0] = 4;                                          
