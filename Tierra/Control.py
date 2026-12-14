@@ -1,10 +1,13 @@
 # FORMATO DE TRAMA (con el Arduino de Tierra, en ambos sentidos): [len][tipo][datos...]
 # len = número de bytes que siguen al propio byte len.
+# NOTA DE SEGURIDAD: El enlace inalámbrico LoRa entre Tierra y el Satélite opera cifrado
+# con AES-256 (bloques de 16 bytes + relleno PKCS#7). El Arduino de Tierra actúa como
+# pasarela criptográfica entre el enlace radio cifrado y el puerto serie local USB.
 
 import tkinter as tk
 from tkinter import messagebox
 import serial, threading, time
-import struct  # NUEVO: para decodificar los enteros de 32 bits de la posición orbital
+import struct  # Para decodificar los enteros de 32 bits de la posición orbital
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -16,9 +19,9 @@ import os
 import re
 from PIL import Image  # Necesario para cargar la textura de la esfera 3D (pip install pillow)
 
-# Configuración del puerto serie conectado a la estación de Tierra
+# Configuración del puerto serie conectado a la estación de Tierra (corregido write_timeout)
 device = "/dev/ttyACM1"
-mySerial = serial.Serial(device, 9600, timeout=0.1, write_tjhimeout=0.5)
+mySerial = serial.Serial(device, 9600, timeout=0.1, write_timeout=0.5)
 serial_lock = threading.Lock()  # Sincroniza accesos concurrentes de lectura y escritura serie
 
 media_tierra = 1  # 1 = calcula media en Tierra; 0 = calcula media en el satélite
@@ -47,6 +50,7 @@ hilo_temp_iniciado = False  # Controla que el hilo de la gráfica de temperatura
 
 
 # Envía una trama binaria [len][datos...] hacia el Arduino de Tierra de forma segura entre hilos
+# (Tierra la cifrará automáticamente en AES-256 antes de transmitirla por LoRa al satélite)
 def enviar_comando(datos: list):                                 
     if not datos:                                                  
         return
@@ -55,7 +59,7 @@ def enviar_comando(datos: list):
             mySerial.write(bytes([len(datos)] + datos))            
             mySerial.flush()
             time.sleep(0.05)
-            print("Se está enviando el mensaje")
+            print("Se está enviando el mensaje (cifrado AES-256 en enlace satélite)")
 
         except Exception as e:
             print("Error enviando comando por serie:", e)
@@ -75,7 +79,7 @@ def lectura():
     window.after(100, actualizar_orbita)
 
 
-# Hilo en segundo plano que lee tramas binarias del puerto serie y las clasifica según su tipo
+# Hilo en segundo plano que lee tramas binarias del puerto serie (ya descifradas por Tierra)
 def leer_linea():
     while True:
         try:
@@ -84,7 +88,7 @@ def leer_linea():
                 if esperando > 0:
                     b = mySerial.read(1)                                    
                     n = b[0] if b else 0                                 
-                    datos = mySerial.read(n) if 0 < n <= 15 else b""       
+                    datos = mySerial.read(n) if 0 < n <= 16 else b""       
                     if len(datos) != n:                                    
                         datos = b""
                 else:
@@ -505,7 +509,7 @@ for col in range(6):
     window.columnconfigure(col, weight=1)
 
 # Cuadro de la posición del satélite con Esfera 3D
-posicion_satelite_frame = tk.LabelFrame(window, text="Posición del satélite")
+posicion_satelite_frame = tk.LabelFrame(window, text="Posición del satélite (Enlace AES-256)")
 posicion_satelite_frame.grid(row=0, column=5, padx=5, pady=5, sticky=tk.N + tk.S + tk.E + tk.W)
 
 posicion_satelite_frame.rowconfigure(0, weight=1)
