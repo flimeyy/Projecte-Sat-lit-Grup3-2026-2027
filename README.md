@@ -88,6 +88,13 @@ python Control.py --sim
 
 > **Nota:** Para que se vea la textura de la Tierra en el mapa 2D y el globo 3D, coloca una imagen llamada `a.jpg` en la misma carpeta que `Control.py`. Si no está, el programa seguirá funcionando con una textura neutra.
 
+El montaje del Arduino satélite es el siguiente:
+<img width="1487" height="640" alt="Captura desde 2026-12-21 19-45-01" src="https://github.com/user-attachments/assets/53ee8824-a758-49da-b8ab-51259c35f379" />
+
+El montaje del Arduino tierra és el siguiente:
+<img width="1499" height="722" alt="Captura desde 2026-12-21 19-45-13" src="https://github.com/user-attachments/assets/fd3be364-5e85-45b9-9a4c-bbc303e0b680" />
+
+
 ## Repositorio
 
 Puedes consultar el código y el historial completo en:
