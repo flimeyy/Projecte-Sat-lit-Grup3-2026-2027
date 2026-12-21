@@ -1,96 +1,95 @@
-# Proyecto Ingeniería de Satélites: Grupo 3 (EETAC)
-### Descripción breve del circuito y código (Versión base, 1):
-En este proyecto se usan dos placas arduino para simular la comunicación de antena a satélite. El satélite envia datos sobre la humedad y temperatura hacia la tierra, donde se procesarán e insertarán en una gráfica dentro de una interfaz gráfica de Python.
-El programa de Python, además de mostrar los datos recibidos, permite mandar comandos hacia el satélite para empezar, pausar y reanudar la recepción de datos.
+# Proyecto Satélite - Grupo 3 (2026-2027)
 
-En el caso de que el satélite no pueda recibir datos de temperatura y humedad a través del sensor DHT, la placa Tierra recibirá un mensaje del satélite donde se explica que no se reciben los datos del sensor.
-Por otra parte, si la tierra dejara de recibir datos del satélite al pasar 5 segundos, también se recibiría un mensaje de alerta diferente. En ambos casos, se encendería el LED rojo, que indica que hay un error.
+![Versión 4](https://img.shields.io/badge/versi%C3%B3n-4-brightgreen)
+[![Daniel](https://img.shields.io/badge/Daniel-daniel.martinez.foix%40estudiantat.upc.edu-blue?logo=maildotru&logoColor=white)](mailto:daniel.martinez.foix@estudiantat.upc.edu)
+[![Ramon](https://img.shields.io/badge/Ramon-ramon.alamus%40estudiantat.upc.edu-blue?logo=maildotru&logoColor=white)](mailto:ramon.alamus@estudiantat.upc.edu)
+[![Alexis](https://img.shields.io/badge/Alexis-alexis.caringal%40estudiantat.upc.edu-blue?logo=maildotru&logoColor=white)](mailto:alexis.caringal@estudiantat.upc.edu)
 
-Otros elementos del circuito incluyen el LED verde del satélite (que indica que se están transmitiendo datos) y el LED azul de la tierra (que indica que se están recibiendo datos del satélite).
+Este repositorio contiene el código final (Versión 4) de nuestro proyecto de satélite con estación de tierra, desarrollado en la asignatura de **Ciencias de la Computación** del **Grado en Ingeniería de Satélites** (EETAC - UPC).
 
----
-### Video explicativo
-[<img width="915" height="515" alt="image" src="https://github.com/user-attachments/assets/c6c2b8e7-7d95-4c13-8fca-78c5ca840153" />](https://drive.google.com/file/d/1ykUhEqpNUyoC-kpXGAwzGxvVKVvOCLyA/view?usp=sharing)
----
-*Uso de la inteligencia artificial: Nuestro grupo se ha dispuesto a evitar el uso de la IA en lo máximo posible, limitándonos a busquedas excepcionales de ayuda que no se puedan resolver en la documentación oficial del lenguaje de programación. Hasta la fecha (06-11-2026), no se ha hecho ninguna consulta a dichas herramientas.*
+* **Integrantes:** Daniel Martínez Foix, Ramon Alamús y Alexis Caringal.
+* **Profesores:** Miguel Valero García y Juan López Rubio.
 
----
+El sistema permite medir datos ambientales y de distancia desde un Arduino que actúa como satélite, enviarlos de forma inalámbrica mediante LoRa a un Arduino en tierra y visualizarlos en tiempo real desde un ordenador con Python.
 
-### Versión 2:
-La 2ª versión de nuestro proyecto ha requerido cambios significativos. Desde la incorporación de un sensor de distancia y rotación hasta una nueva estructuración de envio de datos para planificar la posterior incorporación del sistema LoRa (telecomunicaciones). Todos los cambios aplicados se resumen en la siguiente lista:
+## Arquitectura y bloques funcionales (basado en el código final)
 
-#### 1. Protocolo de aplicación:
-Debido a que las nuevas adiciones al satélite requieren nuevos tipos de mensajes, los cuales la aplicación de Python tendrá que saber diferenciar. Para poder diferenciar cada mensaje, hemos añadido un caracter identificativo a cada mensaje que varia en función del objetivo de dicho mensaje. En nuestro caso, hemos seguido el siguiente protocolo.
+Dado que este repositorio recoge la versión final del proyecto, a continuación se detallan sus tres grandes bloques funcionales:
 
-  1. Mensajes enviados por el satélite:
+### 1. Enlace básico y telemetría de sensores (`satelite.ino` y `Arduino-tierra.ino`)
+* **Lectura ambiental (DHT11):** el satélite lee humedad y temperatura en el pin 2 con un intervalo configurable (por defecto `3000 ms`), y envía una alerta de tipo `3` con código `1` si el sensor falla durante `5000 ms` (`DHT_ERR_TIMEOUT_MS`).
+* **Cálculo de media y límite de temperatura:** puede ejecutarse en el satélite (media móvil de las últimas 10 lecturas y alerta tipo `3` código `2` si supera `limiteTemp` 3 veces seguidas) o en la estación de tierra.
+* **Radar ultrasónico y servomotor:** dos sensores de ultrasonidos (pines 6/7 y 8/9) miden distancias cada `5000 ms` (`RADAR_INTERVAL_MS`) mientras un servomotor en el pin 3 barre ángulos de 0° a 180° en pasos de 10° cada segundo (`SERVO_STEP_MS`), enviando tramas de tipo `4` con las dos distancias y el ángulo actual.
+* **Simulación orbital:** cada `10000 ms` (`ORBIT_UPDATE_MS`), el satélite calcula su posición `(x, y, z)` con `ALTITUDE = 400000.0` m y compresión temporal `TIME_COMPRESSION = 90.0`, y la envía en tramas de tipo `7` (tres enteros de 4 bytes en *big-endian*).
+* **Heartbeat y detección de desconexión:** el satélite envía un latido (`tipo = 0`) cada `3000 ms` (`HEARTBEAT_MS`); si la estación de tierra pasa `10000 ms` (`TIMEOUT_MS`) sin recibir nada, enciende el LED de error (pin 12) y envía al PC la alerta `{2, 3, 0}`.
 
-     + __Datos de temperatura y humedad (1):__ Los mensajes que comiencen por el carácter '1' seran los que lleven la información captada por el sensor DHT del satélite. Estos mensajes seguirán la siguiente estructura: __*"1:[dato de humedad(%)]:[dato de temperatura(ºC)]"*__. En caso de que este configurado para que las medias de temperatura se calculen desde el satélite, el mensaje se enviará de la siguiente forma: __*"1:[dato de humedad(%)]:[dato de temperatura(ºC)]:[dato de media de temperaturas(ºC)]"*__. Python se encargará de separar el mensaje y asignar cada dato a us respectiva variable.
+### 2. Interfaz gráfica y registro en PC (`Control.py`)
+* **Conexión serie y modo simulación:** se conecta por `COM4` a 9600 baudios; si no hay Arduino conectado o se pasan los argumentos `--sin-arduino`, `--sim` o `--no-serial`, permite funcionar en modo simulado generando órbita, temperatura y radar sintéticos.
+* **Pestaña "Temperatura y humedad":** incluye botones de iniciar, pausar y reanudar, campo para modificar el periodo (entero entre 1 y 255 s), selección para calcular la media en tierra o en el satélite, deslizador de temperatura límite (0 a 100 °C) y gráfica en vivo con Matplotlib.
+* **Pestaña "Archivo .txt (Eventos)":** guarda automáticamente alertas, comandos y observaciones con fecha y hora en `eventos.txt`, y permite filtrar por tipo (Alertas, Comandos, Observaciones), fecha (`dd/mm/aaaa`) y hora (`hh:mm`).
+* **Pestaña "Radar y Órbita 3D":** muestra el gráfico polar del radar con las últimas 8 lecturas, controles para fijar un ángulo (0°–180°) o reiniciar la rotación (comando `4, 255`), un mapa 2D con la traza terrestre (longitud/latitud) y una esfera 3D con la órbita del satélite usando la textura `a.jpg`.
 
-      + __Alertas (3):__ Los mensajes que empiecen con un '3' seran aquellos que le indiquen a Pyhton que estan habiendo problemas, ya sean o de comunicación o de temperatura. Estos mensajes los recibirá Python con la siguiente estructura: __"*3:[indicador de tipo de alerta (0/1/2)]"*__.<br/>
-En caso de haber un problema de comunicación con el satélite, la estación de tierra enviará el mensaje: *"3:0"*.<br/>
-Si hay algun problema con el sensor DHT de temperatura y humedad, el mensaje será: *"3:1"*.<br/>
-Por último, si se detecta que la media ha superado el límite de temperatura préviamente introducido por el usuario, la alerta se enviará de esta forma: *"3:2"*.<br/>
+### 3. Protocolo de comunicaciones, cifrado y turnos (v4)
+* **Formato de trama:** por USB entre el PC y el Arduino de tierra se usa `[len][tipo][datos...]`, mientras que por radio LoRa (`SoftwareSerial` en pines 10 y 11 a 9600 baudios) se envían tramas fijas de `[16][16 bytes cifrados]`.
+* **Cifrado AES-256 con PKCS#7 y checksum:** tanto el satélite como tierra comparten una clave `AES_KEY` de 32 bytes; antes de cifrar se añade un byte de *checksum* (suma módulo 256) y relleno PKCS#7 hasta completar 16 bytes, de modo que el Arduino de tierra actúa como pasarela criptográfica.
+* **Sistema de turnos, baliza y cola de comandos con ACK:**
+  * El satélite abre una ventana de escucha (`RX_WINDOW_MS = 350 ms`) tras cada transmisión y envía una baliza de turno (`tipo = 6`) cada `TURN_BEACON_MS = 1500 ms` si no ha transmitido nada.
+  * El Arduino de tierra almacena los comandos del PC en una cola circular (`MAX_COLA = 8`), espera `TX_SLOT_DELAY_MS = 90 ms` tras recibir una trama o baliza para transmitir sin colisiones, y reintenta hasta `MAX_REINTENTOS = 5` veces si no recibe el `ACK` (`tipo = 8`) en `ACK_TIMEOUT_MS = 1200 ms`.
 
-      + __Sensor de distancia (4):__ Los mensajes que tengan como primer carácter '4' indicaran información en relación al sensor de distancia. El satélite enviará los datos de los sensores de ultrasonidos de la siguiente forma: __*"4:[distancia captada (sensor1)]:[distancia captada (sensor2)]:[rotación actual]"*__.
-    
-      + __Posición del satélite (7):__ Los mensajes que tengan como primer carácter '4' indicaran la posición del satélite para graficar la órbita. Estos mensajes seguirán la siguiente forma: __*"7:[posición en el eje x]:[posición en el eje y]:[posición en el eje z]"*__.
-    
-  2. Mensajes enviados desde la interfaz de python:
+## Evolución del proyecto
 
-      + __Comándos del sensor de temperatura y humedad (1):__ Los mensajes que comiencen por el carácter '1' dan la orden de iniciar (1) parar (2) o reanudar (1) la transmisión de datos de temperatura y humedad. Estos mensajes seguirán la siguiente estructura: __*"1:[Comando]*"__.
-    
-      + __Cálculo de media (2):__ Los mensajes que comiencen por el carácter '2' deciden donde se calcula la media de temperatura, en tierra (0) o en el satélite (1). Estos mensajes seguirán la siguiente estructura: __*"2:[Comando]*"__.
-    
-      + __Alerta (3):__ En caso de que las medias de temperatura se calculen en el python y se supere la media establecida, el código de python enviará al arduino tierra el mensaje __*"3*"__ para encender el led de error. Este mensaje no llegará al arduino satélite.
-    
-      + __Comandos de los sensores de ultrasonidos (4):__ Los mensajes que empiecen por el carácter '4' dan una orden relacionada con la rotación de los sensores de ultrasonidos. Estos mensajes seguirán la siguiente estructura: __*"4:[valor]:0*"__. El valor es un número entero entre 0 y 180 o -1. Si está entre 0 y 180, el servomotor establecerá la rotacón al ángulo dado. Si el valor es -1, el servomotor volverá a rotar con normalidad.
+A lo largo de la asignatura, el proyecto ha ido creciendo en cuatro versiones progresivas:
 
-      + __Periodio de transmisión (5):__ El mensaje que tenga como primer carácter el '5' será el que modifique el periodo de transmisión. El mensaje se enviará desde Python al satélite con la siguiente estuctura __*"5:[valor de periodo de transmmisión introducido por el usuario]"*__.
+* **Versión 1 – Base de comunicaciones y telemetría:** Primer montaje entre el satélite, la estación de tierra y el PC. Lectura de temperatura y humedad con el sensor **DHT11**, envío de datos por puerto serie y enlace LoRa, control básico desde la interfaz (iniciar, pausar, reanudar y cambiar el periodo de envío) y representación gráfica en tiempo real.
+* **Versión 2 – Alertas, medias y registro de eventos:** Se añadió el cálculo de la media móvil de temperatura (configurable entre el satélite y la estación de tierra), el control del límite máximo con alertas (fallo de sensor, pérdida de señal y exceso de temperatura) y la pestaña del historial en `eventos.txt` con filtros por tipo, fecha y hora.
+* **Versión 3 – Radar ultrasónico y simulación orbital:** Integración del doble sensor ultrasónico sobre un **servomotor** con gráfica de radar en la interfaz (con modo de barrido automático y ángulo manual) y el simulador de órbita circular en 3D con la trayectoria del satélite.
+* **Versión 4 – Seguridad, turnos y rediseño final:** Incorporación del cifrado AES-256 con PKCS#7 y *checksum*, el sistema de turnos con balizas y confirmaciones (`ACK`), el rediseño oscuro de la interfaz, el mapa 2D de la traza terrestre y el modo de simulación sin hardware (`--sim`).
 
+## Estructura de la comunicación
 
-#### 2. Cálculo de medias de temperatura y límite:
-Con esta nueva incorporación, seremos capaces de ver la media de los últimos 10 valores de temperatura captados por el sensor DHT. Ahora, la gráfica no solo dibuja la variación de humedad y temperatura, sinó que también la media de esta última. Además, también hemos implementado un sistema que activa una alerta si detecta que los tres últimos datos de la media superan un cierto límite introducido por el usuario a través de un nuevo 'slider' en la interfaz.<br/>
-No obstante, el cálculo y la comunicación de la media requiere su propio proceso, el cual puede alterar el funcionamiento del sistema entero dependiendo de donde se realice el cálculo de la media. Debido a esto, le damos la libertad al usuario de poder elegir dónde se realizará este proceso en función de sus intereses a través de dos nuevos botones en la interfaz gráfica.<br/>
-Por una parte, calcularlo en el satélite otorga mayor agilidad para activar la alerta en caso de que la temperatura media sobrepase el límite. Por otra parte, si el usuario decide calcularla en Python ahorra un gasto de energía en el satélite que es mas permisible en tierra.
+* **Satélite <-> Tierra (LoRa):** `[16][16 bytes cifrados AES-256]`
+* **Tierra <-> PC (USB a 9600 baudios):** `[len][tipo][datos...]`
 
-#### 3. Sensor de distancia:
-Usando sensores ultrasónicos HC-SR04, hemos incorporado un sistema que detecte objetos cercanos al satélite.<br/>
-No obstate, el sensor ultrasónico tiene un rango fijo de 180º, el cual no nos permite detectar objetos que no esten en dicho rango. Para solucionar esto, hemos implementado otro sensor ultrasónico en sentido contrario, ademas de asir ambos a un servo motor. Con estas implementaciones, el satélite es capaz de detectar objetos próximos en un mayor rango.
-Seremos capaces de ver estos objetos a través de una nueva gráfica que nos indica la distancia y la posicion a la que se encuentran respecto al sensor.<br/>
-Además, el usuario tiene la libertad de introducir el grado de rotación al que quiera que gire el sensor. También tiene la opción de reiniciar la rotación del satélite is asi lo desea.
+Tipos de trama principales:
 
-#### 4. Modificación de periodos de transmisión:
-Por último, en esta versión del proyecto también hemos añadido una función que permite al usaurio modificar el periodo de transmisión de datos, modificando el intervalo en el que préviamente trabajaba el código del satélite y sustituyendolo por el nuevo valor introducido por el usuario.
+* `0`: Latido (*heartbeat*) del satélite.
+* `1`: Datos de temperatura y humedad (y media opcional).
+* `2`: Configuración de dónde calcular la media (tierra o satélite) y límite de temperatura.
+* `3`: Alertas (`0`: sin señal del satélite, `1`: fallo del sensor DHT11, `2`: límite de temperatura superado).
+* `4`: Datos del radar (distancias y ángulo) / orden para mover el servomotor.
+* `5`: Cambio de periodo de envío de temperatura y humedad.
+* `6`: Baliza de turno del satélite.
+* `7`: Coordenadas orbitales `(X, Y, Z)`.
+* `8`: Confirmación (`ACK`) de comando recibido.
 
-#### 5. Demostración de la versión 2
-[<img width="915" height="515" alt="image" src="https://github.com/user-attachments/assets/c6c2b8e7-7d95-4c13-8fca-78c5ca840153" />](https://drive.google.com/file/d/1risGANly8rFAdRtCfwT3UFhoMLZaDDVb/view?usp=sharing)
+## Cómo ejecutar el programa
 
----
+### 1. Hardware (Arduinos)
+Carga el código del satélite en el Arduino correspondiente (`satelite.ino`) y el de la estación de tierra en el Arduino conectado al PC (`Arduino-tierra.ino`). Asegúrate de tener instaladas las librerías de Arduino necesarias (`Crypto`/`AES`, `DHT` y `Servo`).
 
-### Versión 3:
-Para la 3ª versión del proyecto hemos añadido 4 funcionalidades principales: comunicación inalámbrica, detección de errores en la comunicación, una gráfica 3D de la órbita simulada por el satélite y la capacidad de almacenar y buscar diferentes eventos.
+### 2. Interfaz en PC (`Control.py`)
+Necesitas Python 3 con las siguientes librerías instaladas:
 
-#### 1. Comunicación inalámbrica:
-Utilizamos el transmisor/receptor LoRa para la comunicación entre el Arduino satélite y el Arduino tierra sustituyendo la comunicación por cable. Con este cambio, aunque le añadimos latencia a la comunicación entre los Arduinos, podemos alejarlos más. Esto nos permite alejar los Arduinos varios km sin que se corte la comunicación. <br/>
-A causa del uso de la comunicación inalámbrica, aparece un problema nuevo de posible pérdida de paquetes. Para solventar este problema, hemos tenido que implementar la siguiente medida.
+```bash
+pip install pyserial numpy pillow matplotlib
+```
 
-#### 2. Detección de errores en la comunicación:
-Para solventar la pérdida de paquetes por la comunicación inalámbrica, hemos introducido una checksum. Ahora, cuando se envía un mensaje entre los Arduinos, al final del mensaje hay un asterisco seguido de dos caracteres los cuales dependen de todos los caracteres del mensaje. De esta manera, cuando el otro Arduino recibe el mensaje hace la misma operación y si los caracteres de la checksum no cuadran ignora el mensaje evitando así información corrupta.
+Para iniciar con el Arduino conectado (ajusta `SERIAL_DEVICE = "COM4"` en el código si usas otro puerto):
 
-#### 3. Gráfica 3D de la órbita:
-El Arduino satélite cada segundo hace una simulación de una órbita alrededor de la tierra y extrae las coordenadas (x,y,z) para enviárselas al código de python el cual las utiliza para graficar la órbita, marcando tanto el punto actual del satélite como la trayectoria recorrida hasta el momento. <br/>
-Actualmente, esta funcionalidad no está acabada y será en la versión siguiente en la que la acabemos.
+```bash
+python Control.py
+```
 
-#### 4. Almacenaje y búsqueda de eventos:
-Finalmente, también hemos modificado el código existente para que cada vez que el usuario de algún comando al satélite o se produzca alguna alerta, estos se almacenen en un archivo de texto. Además, el usuario también puede añadir observaciones a través de la interfaz gráfica.<br/>
-Hay 3 posibles eventos que se almacenan: comandos dados por el usuario (como iniciar o detener el envío de datos de temperatura y humedad), alertas producidas (como la pérdida de comunicación con el satélite) o observaciones introducidas por el usuario.<br/>
-Estos eventos se almacenan con el siguiente formato: 
+Para probar la interfaz sin ningún Arduino conectado:
 
-    dd/mm/aaaa hh:mm [tipo de evento] [descripción del evento]
-Finalmente, hemos añadido un buscador con el que se pueden ver todos los eventos y filtrar por tipo, fecha o hora.
+```bash
+python Control.py --sim
+```
 
-#### 5. Video explicativo: Versión 3
-[<img width="915" height="515" alt="image" src="https://github.com/user-attachments/assets/c75fec9e-deb5-4a30-ae24-640134d519a3"/>](https://drive.google.com/file/d/1MCihxp6k1HGm1fGciC75r7_PloGUvklb/view?usp=sharing)
+> **Nota:** Para que se vea la textura de la Tierra en el mapa 2D y el globo 3D, coloca una imagen llamada `a.jpg` en la misma carpeta que `Control.py`. Si no está, el programa seguirá funcionando con una textura neutra.
 
----
-*Uso de la inteligencia artificial: Nuestro grupo sigue dispuesto a evitar el uso de la IA en lo máximo posible, limitándonos a busquedas excepcionales de ayuda que no se puedan resolver en la documentación oficial del lenguaje de programación. Hasta la fecha (06-12-2026), se ha realizado una búsqueda a través de estas herramientas).*
+## Repositorio
+
+Puedes consultar el código y el historial completo en:
+
+https://github.com/flimeyy/Projecte-Sat-lit-Grup3-2026-2027
