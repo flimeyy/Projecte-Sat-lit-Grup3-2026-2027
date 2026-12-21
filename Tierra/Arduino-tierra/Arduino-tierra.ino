@@ -1,192 +1,291 @@
+// ============================================================================
+// ARDUINO DE TIERRA - PASARELA CRIPTOGRÁFICA (USB <-> LoRa AES-256)
+// ============================================================================
+// ¿Qué hace este código?
+//   - Recibe telemetría cifrada por radio LoRa desde el satélite, la descifra,
+//     comprueba su integridad y la reenvía al PC por USB.
+//   - Recibe comandos desde el PC, los pone en cola y los envía por turnos
+//     esperando confirmación (ACK) con reintentos si se pierde un paquete.
+//   - Enciende un LED de error si deja de llegar señal durante TIMEOUT_MS.
+//
 // FORMATO DE TRAMA:
 //   Satélite <-> Tierra (LoRa): [16][16 bytes cifrados AES-256]
-//   Tierra -> PC (USB):         [len][tipo][datos...]   (ya descifrada y validada, sin checksum)
-//   PC -> Tierra (USB):         [len][tipo][datos...]   (se cifra con AES-256 antes de enviar al satélite)
+//   Tierra -> PC (USB):         [len][tipo][datos...]
+//   PC -> Tierra (USB):         [len][tipo][datos...]
 
-// Librerías criptográficas para AES-256 (instalar "Crypto" de Rhys Weatherley)
+// --- 1. LIBRERÍAS ---
 #include <Crypto.h>
 #include <AES.h>
+#include <SoftwareSerial.h>
+#include <string.h>
 
-// Clave simétrica compartida de 256 bits (32 bytes) - DEBE SER IDÉNTICA EN EL SATÉLITE
+// --- 2. CLAVE DE CIFRADO, PINES Y PARÁMETROS ---
+// Clave compartida AES-256 (debe coincidir exactamente con la del satélite)
 const uint8_t AES_KEY[32] = {
-
-
   0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe,
   0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77, 0x81,
   0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7,
   0x2d, 0x98, 0x10, 0xa3, 0x09, 0x14, 0xdf, 0xf4
 };
-AES256 aes256; // Objeto cifrador/descifrador AES-256
 
-// Comunicación entre placas Arduino mediante puerto serie por software (LoRa)
-#include <SoftwareSerial.h>
-SoftwareSerial mySerial(10, 11); // RX = pin 10, TX = pin 11
+// Pines de conexión del módulo LoRa y LEDs indicadores
+constexpr uint8_t PIN_LORA_RX = 10;  // Recibe datos del transmisor LoRa
+constexpr uint8_t PIN_LORA_TX = 11;  // Envía datos al transmisor LoRa
+constexpr uint8_t PIN_LED_RX = 13;   // Parpadea cuando hay actividad entrante en LoRa
+constexpr uint8_t PIN_LED_ERR = 12;  // Se enciende ante alertas o pérdida de enlace
 
-// LEDs indicadores de estado en la estación de Tierra
-const int led1 = 13;        // Indica recepción de datos desde el satélite
-const int led_error = 12;   // Indica alerta o pérdida de enlace
+constexpr unsigned long TIMEOUT_MS = 10000UL;    // 10 s sin recibir nada = alerta de desconexión
+constexpr unsigned long FRAME_GAP_MS = 200UL;    // Tiempo máximo entre bytes de una misma trama
 
-unsigned long lastRxTime = 0;             // Último instante en que se recibió un mensaje válido del satélite
-bool timeoutReported = false;             // Evita repetir la alerta de timeout mientras persista el corte
-const unsigned long TIMEOUT_MS = 10000UL; // Tiempo máximo sin recibir datos antes de reportar la alerta {3,0}
+// Parámetros de la cola de comandos y turnos de transmisión
+constexpr uint8_t MAX_COLA = 8;                  // Máximo de comandos pendientes en espera
+constexpr unsigned long ACK_TIMEOUT_MS = 1200UL; // Tiempo de espera antes de reintentar un comando
+constexpr unsigned long TX_SLOT_DELAY_MS = 90UL; // Pausa tras recibir para respetar el turno de radio
+constexpr uint8_t MAX_REINTENTOS = 5;            // Intentos máximos antes de descartar un comando
 
-uint8_t pcBuffer[32];       
-uint8_t pcIdx = 0;          
-unsigned long pcUltimo = 0; 
-uint8_t satBuffer[32];      // Buffer ampliado para tramas cifradas de 16 bytes + len
-uint8_t satIdx = 0;        
-unsigned long satUltimo = 0;
+// --- 3. ESTRUCTURAS Y VARIABLES GLOBALES ---
+// Representa un comando que espera ser enviado y confirmado por el satélite
+struct CmdItem {
+  uint8_t data[15];
+  uint8_t len = 0;
+  uint8_t retries = 0;
+  unsigned long lastSentMs = 0;
+  bool waitingAck = false;
+};
 
-// Calcula el checksum de 8 bits sumando los n primeros bytes
-int CalcularChecksum(uint8_t msj[], uint8_t n) {   
-  int suma = 0;
-  for (int idx = 0; idx < n; idx++) {             
-    suma += msj[idx];                              
+AES256 aes256;
+SoftwareSerial mySerial(PIN_LORA_RX, PIN_LORA_TX);
+
+// Búfer temporal para reconstruir tramas byte a byte desde USB o LoRa
+struct FrameBuffer {
+  uint8_t data[32];
+  uint8_t idx = 0;
+  unsigned long lastByteMs = 0;
+};
+
+FrameBuffer pcBuf;   // Acumula bytes procedentes del PC (USB)
+FrameBuffer satBuf;  // Acumula bytes procedentes del satélite (LoRa)
+
+// Cola circular FIFO de comandos pendientes de confirmar
+CmdItem colaCmd[MAX_COLA];
+uint8_t colaHead = 0;   // Índice del siguiente comando a enviar/confirmar
+uint8_t colaTail = 0;   // Índice donde se insertará el próximo comando nuevo
+uint8_t colaCount = 0;  // Cuántos comandos hay actualmente en la cola
+
+unsigned long lastRxTime = 0;      // Cuándo llegó el último mensaje válido del satélite
+unsigned long rxTurnReadyAt = 0;   // Momento exacto en que se puede emitir respuesta
+bool pendingTxTurn = false;        // true cuando disponemos de un turno de transmisión abierto
+bool timeoutReported = false;      // Evita repetir el aviso de desconexión en bucle
+
+// --- 4. FUNCIONES DE INTEGRIDAD, CIFRADO Y LECTURA ---
+uint8_t calcularChecksum(const uint8_t *msj, uint8_t n) {
+  // Suma simple módulo 256 para detectar si un paquete llegó alterado
+  uint16_t suma = 0;
+  for (uint8_t i = 0; i < n; i++) suma += msj[i];
+  return static_cast<uint8_t>(suma & 0xFF);
+}
+
+bool comprobarChecksum(const uint8_t *msj, uint8_t n) {
+  // El último byte contiene el checksum del resto de la trama
+  return (n >= 2) && (calcularChecksum(msj, n - 1) == msj[n - 1]);
+}
+
+bool descifrarPKCS7(const uint8_t *cifrado, uint8_t *plano, uint8_t &lenReal) {
+  // Descifra un bloque de 16 bytes con AES-256
+  aes256.decryptBlock(plano, cifrado);
+  // El último byte indica cuántos bytes de relleno PKCS#7 se añadieron al final
+  uint8_t pad = plano[15];
+  if (pad == 0 || pad > 16) return false;
+  // Verificamos que todos los bytes de relleno tengan exactamente ese valor
+  for (uint8_t k = 16 - pad; k < 16; k++) {
+    if (plano[k] != pad) return false;
   }
-  return suma % 256;
+  lenReal = 16 - pad;
+  return true;
 }
 
-// Verifica que el último byte de la trama (n bytes: tipo + datos + checksum) coincida con el checksum calculado
-bool Comprobar(uint8_t msj[], uint8_t n) {         
-  if (n < 2) return false;                         
-  return CalcularChecksum(msj, n - 1) == msj[n - 1];   
-}
-
-void setup() {
-  // Inicializa el motor criptográfico con la clave de 256 bits
-  aes256.setKey(AES_KEY, sizeof(AES_KEY));
-
-  pinMode(led1, OUTPUT);
-  pinMode(led_error, OUTPUT);
-  digitalWrite(led1, LOW);
-  digitalWrite(led_error, LOW);
-
-  Serial.begin(9600);    // Comunicación con el PC / interfaz gráfica
-  mySerial.begin(9600);  // Comunicación con el módulo LoRa
-
-  lastRxTime = millis();
-}
-
-// Acumula bytes de un puerto; devuelve true cuando hay una trama completa
-bool leerTrama(Stream &s, uint8_t *buf, uint8_t &idx, unsigned long &ultimo) {
+bool leerTrama(Stream &s, FrameBuffer &fb) {
+  // Reconstruye una trama [longitud][datos...] y descarta ruido o tramas cortadas
   while (s.available() > 0) {
     unsigned long ahora = millis();
-    if (idx > 0 && ahora - ultimo > 200UL) idx = 0;   // Trama cortada: resincroniza
-    ultimo = ahora;
-    buf[idx++] = (uint8_t)s.read();
-    if (idx == 1 && buf[0] > 16) {
-      idx = 0;                                        // Longitud imposible (máx 16): descarta
-    } else if (idx > buf[0]) {
-      idx = 0;
-      return true;                                    // Trama completa
+    // Si pasó demasiado tiempo desde el byte anterior, reiniciamos el búfer
+    if (fb.idx > 0 && (ahora - fb.lastByteMs) > FRAME_GAP_MS) {
+      fb.idx = 0;
+    }
+    fb.lastByteMs = ahora;
+    fb.data[fb.idx++] = static_cast<uint8_t>(s.read());
+
+    // El primer byte (longitud) nunca puede superar 16 bytes en este protocolo
+    if (fb.idx == 1 && fb.data[0] > 16) {
+      fb.idx = 0;
+    } else if (fb.idx > fb.data[0]) {
+      // Ya recibimos el byte de longitud + todos los bytes anunciados
+      fb.idx = 0;
+      return true;
     }
   }
   return false;
 }
 
-// Descifra AES-256, retira relleno PKCS#7, valida checksum y reenvía al PC
-void procesarTramaSatelite(uint8_t *buf, uint8_t n) {
-  // Toda trama cifrada procedente del satélite debe tener exactamente 16 bytes
-  if (n != 16) return;                                 
-
-  uint8_t plano[16];
-  aes256.decryptBlock(plano, buf);
-
-  // Valida y extrae el relleno PKCS#7
-  uint8_t pad = plano[15];
-  if (pad == 0 || pad > 16) return; // Clave incorrecta o ruido en el canal
-  for (uint8_t k = 16 - pad; k < 16; k++) {
-    if (plano[k] != pad) return;    // Integridad de padding fallida
-  }
-
-  uint8_t lenReal = 16 - pad; // Longitud de [tipo][datos...][checksum]
-
-  // Comprueba el checksum sobre la trama ya descifrada
-  bool valido = Comprobar(plano, lenReal);                    
-  if (valido) {
-    // Actualiza el reloj de vigilancia solo tras autenticar con éxito la trama descifrada
-    lastRxTime = millis();
-    timeoutReported = false;
-
-    int codigo = plano[0];                            
-    if (codigo == 3) {
-      // Código 3 corresponde a alertas del satélite
-      digitalWrite(led_error, HIGH);
-      Serial.write((uint8_t)(lenReal - 1));                 
-      Serial.write(plano, lenReal - 1);                      
-    } else if (codigo != 0) {
-      // Reenvía telemetría útil (omite el latido 0) y apaga el LED de error
-      Serial.write((uint8_t)(lenReal - 1));                 
-      Serial.write(plano, lenReal - 1);                       
-      digitalWrite(led_error, LOW);
-    }
-  }
+// --- 5. GESTIÓN DE COLA, CIFRADO SALIENTE Y PROCESADO ---
+void encolarComando(const uint8_t *buf, uint8_t n) {
+  if (n == 0 || n > 15 || colaCount >= MAX_COLA) return;
+  CmdItem &item = colaCmd[colaTail];
+  memcpy(item.data, buf, n);
+  item.len = n;
+  item.retries = 0;
+  item.lastSentMs = 0;
+  item.waitingAck = false;
+  colaTail = (colaTail + 1) % MAX_COLA;
+  colaCount++;
 }
 
-// Drena posibles bytes pendientes de mySerial, cifra el comando en AES-256 y lo transmite
-void transmitirAlSatelite(uint8_t *buf, uint8_t n) {
-  if (n == 0 || n > 15) return; // Necesita al menos 1 byte de padding PKCS#7 dentro del bloque de 16B
+void transmitirAlSatelite(const uint8_t *buf, uint8_t n) {
+  if (n == 0 || n > 15) return;
 
-  while (leerTrama(mySerial, satBuffer, satIdx, satUltimo)) {   
-    procesarTramaSatelite(&satBuffer[1], satBuffer[0]);          
-  }
-
+  // Rellenamos el bloque hasta 16 bytes usando PKCS#7 antes de cifrar
   uint8_t bloquePlano[16];
   uint8_t bloqueCifrado[16];
 
-  // Copia el comando y aplica relleno PKCS#7 hasta completar 16 bytes
   memcpy(bloquePlano, buf, n);
   uint8_t pad = 16 - n;
-  for (uint8_t k = n; k < 16; k++) {
-    bloquePlano[k] = pad;
-  }
+  memset(&bloquePlano[n], pad, pad);
 
-  // Cifra con AES-256 y envía [16][bloque_cifrado] por LoRa
   aes256.encryptBlock(bloqueCifrado, bloquePlano);
 
-  mySerial.write((uint8_t)16);                            
-  mySerial.write(bloqueCifrado, 16);                            
+  // Enviamos primero el tamaño fijo (16) y después los 16 bytes cifrados
+  mySerial.write(static_cast<uint8_t>(16));
+  mySerial.write(bloqueCifrado, 16);
   mySerial.flush();
 }
 
-// Procesa los comandos enviados por el PC y los transmite cifrados hacia el satélite
-void procesarComandoPC(uint8_t *buf, uint8_t n) {     
-  if (n == 0) return;                              
+void procesarTramaSatelite(const uint8_t *buf, uint8_t n) {
+  if (n != 16) return;
 
-  if (buf[0] == 3) {                                 
-    digitalWrite(led_error, HIGH);                     
-  } else {
-    transmitirAlSatelite(buf, n);                     
-    digitalWrite(led_error, LOW);
+  uint8_t plano[16];
+  uint8_t lenReal = 0;
+  // Descartamos el mensaje si no se descifra correctamente o falla el checksum
+  if (!descifrarPKCS7(buf, plano, lenReal)) return;
+  if (!comprobarChecksum(plano, lenReal)) return;
+
+  unsigned long ahora = millis();
+  lastRxTime = ahora;
+  timeoutReported = false;
+
+  // Al recibir del satélite, se abre una ventana corta para poder responder
+  pendingTxTurn = true;
+  rxTurnReadyAt = ahora + TX_SLOT_DELAY_MS;
+
+  uint8_t codigo = plano[0];
+  uint8_t payloadLen = lenReal - 1;  // Quitamos el byte final de checksum
+
+  // Código 8 = ACK (confirmación) de un comando enviado previamente
+  if (codigo == 8 && payloadLen >= 2) {
+    if (colaCount > 0 && colaCmd[colaHead].data[0] == plano[1]) {
+      // Sacamos el comando confirmado de la cola
+      colaHead = (colaHead + 1) % MAX_COLA;
+      colaCount--;
+      pendingTxTurn = false;
+    }
+    return;
+  }
+
+  // Código 6 = baliza de turno (solo sincroniza la radio, no se reenvía al PC)
+  if (codigo == 6) {
+    return;
+  }
+
+  // Código 3 = alerta: encendemos el LED de error y la enviamos al PC
+  if (codigo == 3) {
+    digitalWrite(PIN_LED_ERR, HIGH);
+    Serial.write(payloadLen);
+    Serial.write(plano, payloadLen);
+  } else if (codigo != 0) {
+    // Reenviamos cualquier telemetría útil (temperatura, radar, órbita) al PC
+    Serial.write(payloadLen);
+    Serial.write(plano, payloadLen);
+    digitalWrite(PIN_LED_ERR, LOW);
   }
 }
 
+void procesarComandoPC(const uint8_t *buf, uint8_t n) {
+  if (n == 0) return;
+
+  // El comando 3 solo se usa desde Tierra para encender el indicador de alerta local
+  if (buf[0] == 3) {
+    digitalWrite(PIN_LED_ERR, HIGH);
+  } else {
+    // El resto se encola para enviarse al satélite en el próximo turno disponible
+    encolarComando(buf, n);
+    digitalWrite(PIN_LED_ERR, LOW);
+  }
+}
+
+void gestionarColaTurnos(unsigned long ahora) {
+  if (colaCount == 0) return;
+
+  CmdItem &actual = colaCmd[colaHead];
+
+  // Si expiró la espera de ACK, incrementamos reintentos o descartamos si supera el máximo
+  if (actual.waitingAck && (ahora - actual.lastSentMs >= ACK_TIMEOUT_MS)) {
+    actual.waitingAck = false;
+    actual.retries++;
+    if (actual.retries >= MAX_REINTENTOS) {
+      colaHead = (colaHead + 1) % MAX_COLA;
+      colaCount--;
+      return;
+    }
+  }
+
+  // Si tenemos turno abierto y ya pasó el margen de guarda, enviamos el comando
+  if (!actual.waitingAck && pendingTxTurn && (long)(ahora - rxTurnReadyAt) >= 0) {
+    transmitirAlSatelite(actual.data, actual.len);
+    actual.lastSentMs = ahora;
+    actual.waitingAck = true;
+    pendingTxTurn = false;
+  }
+}
+
+// --- 6. CONFIGURACIÓN INICIAL (SETUP) ---
+void setup() {
+  aes256.setKey(AES_KEY, sizeof(AES_KEY));
+
+  pinMode(PIN_LED_RX, OUTPUT);
+  pinMode(PIN_LED_ERR, OUTPUT);
+  digitalWrite(PIN_LED_RX, LOW);
+  digitalWrite(PIN_LED_ERR, LOW);
+
+  Serial.begin(9600);    // Comunicación USB con Control.py
+  mySerial.begin(9600);  // Comunicación serie con el módulo LoRa
+  lastRxTime = millis();
+}
+
+// --- 7. BUCLE PRINCIPAL (LOOP) ---
 void loop() {
   unsigned long ahora = millis();
 
-  // Lectura no bloqueante de tramas cifradas provenientes del satélite
-  bool recibiendo = false;
-  if (mySerial.available() > 0) {                    
-    recibiendo = true;
-    digitalWrite(led1, HIGH);
-  }
-  while (leerTrama(mySerial, satBuffer, satIdx, satUltimo)) {   
-    procesarTramaSatelite(&satBuffer[1], satBuffer[0]);          
-  }
-  if (!recibiendo) {
-    digitalWrite(led1, LOW);
+  // Encendemos el LED de recepción mientras haya bytes entrantes por LoRa
+  bool hayDatosLora = mySerial.available() > 0;
+  digitalWrite(PIN_LED_RX, hayDatosLora ? HIGH : LOW);
+
+  // 1. Leer y procesar paquetes de radio procedentes del satélite
+  while (leerTrama(mySerial, satBuf)) {
+    procesarTramaSatelite(&satBuf.data[1], satBuf.data[0]);
   }
 
-  // Detecta pérdida de comunicación si transcurren TIMEOUT_MS sin recibir nada válido del satélite
-  if ((ahora >= lastRxTime) && ((ahora - lastRxTime) >= TIMEOUT_MS) && !timeoutReported) {
-    digitalWrite(led_error, HIGH);
-    uint8_t alerta[3] = {2, 3, 0};                    
-    Serial.write(alerta, 3);                          
+  // 2. Comprobar pérdida de señal prolongada y notificar al PC con alerta [3, 0]
+  if (!timeoutReported && (((long)ahora - (long)lastRxTime) >= (long)TIMEOUT_MS)) {
+    digitalWrite(PIN_LED_ERR, HIGH);
+    const uint8_t alerta[3] = {2, 3, 0};
+    Serial.write(alerta, sizeof(alerta));
     timeoutReported = true;
   }
 
-  // Lectura no bloqueante de comandos provenientes del PC
-  while (leerTrama(Serial, pcBuffer, pcIdx, pcUltimo)) { 
-    procesarComandoPC(&pcBuffer[1], pcBuffer[0]);          
+  // 3. Leer comandos enviados desde Control.py por cable USB
+  while (leerTrama(Serial, pcBuf)) {
+    procesarComandoPC(&pcBuf.data[1], pcBuf.data[0]);
   }
+
+  // 4. Despachar el siguiente comando en cola o gestionar reintentos
+  gestionarColaTurnos(millis());
 }
