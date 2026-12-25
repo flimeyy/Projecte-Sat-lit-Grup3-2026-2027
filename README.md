@@ -12,6 +12,10 @@ Este repositorio contiene el código final (Versión 4) de nuestro proyecto de s
 
 El sistema permite medir datos ambientales y de distancia desde un Arduino que actúa como satélite, enviarlos de forma inalámbrica mediante LoRa a un Arduino en tierra y visualizarlos en tiempo real desde un ordenador con Python.
 
+## Videos demostrativos
+### 1. Proyecto en práctica:
+[<img width="5334" height="3000" alt="Guion de Presentación_ Proyecto Satélite_page-0001" src="https://github.com/user-attachments/assets/9b53b825-a97e-4f59-b2cd-aff04bec7c2a" />](https://drive.google.com/file/d/1oWDw-AFBPQsEYqPG0r_dwk_C2jEfWgUL/view?usp=sharing)
+
 ## Arquitectura y bloques funcionales (basado en el código final)
 
 Dado que este repositorio recoge la versión final del proyecto, a continuación se detallan sus tres grandes bloques funcionales:
