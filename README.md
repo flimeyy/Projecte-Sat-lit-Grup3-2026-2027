@@ -16,6 +16,10 @@ El sistema permite medir datos ambientales y de distancia desde un Arduino que a
 ### 1. Proyecto en práctica:
 [<img width="5334" height="3000" alt="Guion de Presentación_ Proyecto Satélite_page-0001" src="https://github.com/user-attachments/assets/9b53b825-a97e-4f59-b2cd-aff04bec7c2a" />](https://drive.google.com/file/d/1oWDw-AFBPQsEYqPG0r_dwk_C2jEfWgUL/view?usp=sharing)
 
+### 2. Explicación de las funciones del proyecto:
+<img width="5334" height="3000" alt="Proyecto Satélite — Estación de Tierra y Enlace_page-0001" src="https://github.com/user-attachments/assets/e394142c-ad56-462f-8d76-c8d2ab95b60b" />
+
+
 ## Arquitectura y bloques funcionales (basado en el código final)
 
 Dado que este repositorio recoge la versión final del proyecto, a continuación se detallan sus tres grandes bloques funcionales:
